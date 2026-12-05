@@ -4,7 +4,7 @@ Self-hosted, multi-client WhatsApp chatbot platform by **AVP Tech Solution**.
 It receives Evolution API webhooks, answers with a fixed menu or Gemini AI, and hands over to a human when asked.
 First client: **Humara Doctor** (replaces the n8n workflow `Humara Doctor - WhatsApp Chatbot`).
 
-> Status: **milestone 3** — bot engine (webhook, filters, menu, Gemini, Docker), dashboard (login, clients, bot settings, test chat) and the team tools: live inbox with manual replies, contacts with CSV export, and stats. Next: VPS deployment and backups (milestone 4).
+> Status: **milestone 4** — bot engine (webhook, filters, menu, Gemini, Docker), dashboard (login, clients, bot settings, test chat), the team tools (live inbox with manual replies, contacts with CSV export, stats), and production on the VPS through Coolify with daily database backups. Next: switch the `vimal test` webhook from n8n to this app (milestone 5).
 
 ## Architecture
 
@@ -164,6 +164,79 @@ The inbox listens on `GET /api/clients/:id/events` (Server-Sent Events, a ping e
 
 **Bot settings → Knowledge base**: edit the Markdown, check it in **Preview**, ask a few questions in **Test chat**, then **Save changes**. The next customer message uses it; no restart needed. The AI answers only from this text, so keep prices, timings, links and policies here.
 
+## Production on the VPS (Coolify)
+
+The VPS runs Coolify. Its Traefik (`coolify-proxy`) owns ports 80/443 and gets the Let's Encrypt certificates, so this app does not bring its own proxy and publishes no host ports. The app is a Coolify **application** built from this GitHub repository with `docker-compose.coolify.yml`: the app container plus PostgreSQL 16, which is reachable only inside that application's network. Each container is capped at 512 MB of memory and 3 × 10 MB of logs, so it cannot starve Evolution API or n8n on the same server.
+
+| File | What it is |
+| --- | --- |
+| `docker-compose.coolify.yml` | What Coolify runs: `app` (built from the `Dockerfile`) and `db` |
+| `deploy/backup.sh` | Daily `pg_dump` from root's crontab, keeps 7 days |
+| `deploy/restore.sh` | Checks a backup, or restores it into the live database |
+
+### First deploy
+
+1. Coolify → **Projects** → a project → **+ New** → **Public Repository** → `https://github.com/vim22al/whatsappChatBot`, branch `main`.
+2. **Build Pack**: `Docker Compose`. Base Directory `/`, Docker Compose Location `/docker-compose.coolify.yml`. **Continue**.
+3. Service **app** → **Domains**: `https://bot.avptechsolution.com:3000`. The `:3000` only tells Traefik the container port; people open the plain `https://` address. Leave **db** without a domain.
+4. **Environment Variables** (marked required):
+   - `POSTGRES_PASSWORD`: `openssl rand -hex 24` (letters and digits only). Used only when the database is first created; changing it later breaks the connection.
+   - `APP_ENCRYPTION_KEY`: `openssl rand -base64 32`. **Never change it**, and keep a copy in your password manager: a backup restored on another server needs the same key to read the stored Evolution API keys.
+   - `GEMINI_API_KEY`: the Google AI Studio key.
+   - Leave `EVOLUTION_DRY_RUN=true` until the webhook switch (milestone 5): until then nothing can be sent to WhatsApp.
+5. **Deploy**. The first build takes about 5 minutes. The app log then shows `applying database migrations`, `seeding` and `server listening`.
+6. First login: the application's **Terminal** in Coolify, container `app`, or over SSH:
+   ```sh
+   docker exec -it $(docker ps -q -f label=avp.whatsapp-bot.role=app) node dist/scripts/create-admin.js
+   ```
+7. Open https://bot.avptechsolution.com, log in, **Clients → Humara Doctor → Edit**: add the Evolution API key, then **Test connection**.
+
+**Updates**: push to `main`, then **Redeploy** in Coolify. Database migrations run on every start.
+
+### Backups
+
+Install once, as root on the VPS:
+
+```sh
+mkdir -p /opt/avp-whatsapp-bot /var/backups/avp-whatsapp-bot
+for f in backup restore; do curl -fsSL "https://raw.githubusercontent.com/vim22al/whatsappChatBot/main/deploy/$f.sh" -o "/opt/avp-whatsapp-bot/$f.sh"; done
+chmod 700 /opt/avp-whatsapp-bot/*.sh
+(crontab -l 2>/dev/null; echo '0 21 * * * /opt/avp-whatsapp-bot/backup.sh >> /var/backups/avp-whatsapp-bot/backup.log 2>&1') | crontab -
+```
+
+- Every day at 21:00 UTC (02:30 IST) the script writes `/var/backups/avp-whatsapp-bot/whatsapp_bot-YYYYmmdd-HHMMSS.dump` (compressed `pg_dump` custom format), deletes dumps older than 7 days and appends one line to `backup.log`.
+- It finds the database by the container label `avp.whatsapp-bot.role=db`, so it keeps working after a Coolify redeploy.
+- Back up right now: `/opt/avp-whatsapp-bot/backup.sh`.
+- The dumps stay on the same VPS. They do not help if the server itself is lost; copy them elsewhere if you need that (for example `scp root@<vps>:/var/backups/avp-whatsapp-bot/*.dump .`).
+
+### Restore
+
+Check a backup without touching the live data (restores into a scratch database, prints the rows per table, drops it again):
+
+```sh
+/opt/avp-whatsapp-bot/restore.sh --check /var/backups/avp-whatsapp-bot/whatsapp_bot-20261206-210000.dump
+```
+
+Replace the live data with a backup:
+
+```sh
+/opt/avp-whatsapp-bot/restore.sh /var/backups/avp-whatsapp-bot/whatsapp_bot-20261206-210000.dump
+```
+
+It asks you to type `restore`, backs up the current data first, stops the app, recreates the database from the dump, starts the app and prints the rows per table. If something fails, the app stays stopped and the message says which dump holds the data from just before.
+
+On a new server: deploy as in "First deploy" with the **same** `APP_ENCRYPTION_KEY`, install the scripts as above, copy the dump to `/var/backups/avp-whatsapp-bot/` and run `restore.sh` with it.
+
+Without the scripts, the same steps by hand:
+
+```sh
+DB=$(docker ps -q -f label=avp.whatsapp-bot.role=db); APP=$(docker ps -q -f label=avp.whatsapp-bot.role=app)
+docker stop $APP
+docker exec $DB sh -c 'dropdb -U "$POSTGRES_USER" --force "$POSTGRES_DB" && createdb -U "$POSTGRES_USER" "$POSTGRES_DB"'
+docker exec -i $DB sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --no-owner --no-privileges --exit-on-error' < whatsapp_bot-....dump
+docker start $APP
+```
+
 ## Environment variables
 
 | Variable | Required | Default | Meaning |
@@ -173,7 +246,7 @@ The inbox listens on `GET /api/clients/:id/events` (Server-Sent Events, a ping e
 | `APP_ENCRYPTION_KEY` | yes | | `openssl rand -base64 32`. Encrypts Evolution keys and webhook secrets. Never change it once clients exist |
 | `GEMINI_API_KEY` | for AI | | Google AI Studio key |
 | `PUBLIC_BASE_URL` | yes | `http://localhost:3000` | Used to build webhook URLs |
-| `EVOLUTION_DRY_RUN` | no | `false` | `true` = log instead of sending |
+| `EVOLUTION_DRY_RUN` | no | `false` (Coolify file: `true`) | `true` = log instead of sending |
 | `LOG_LEVEL` | no | `info` | `debug` shows message previews |
 | `HUMAN_TAKEOVER_PAUSE_MINUTES` | no | `30` | Pause after staff replies from the phone |
 | `HANDOFF_PAUSE_HOURS` | no | `24` | Pause after a customer asks for a human |
@@ -208,6 +281,10 @@ The inbox listens on `GET /api/clients/:id/events` (Server-Sent Events, a ping e
 | Inbox badge says *Offline, retrying* | The proxy buffers or cuts the live connection: see "Live updates behind a reverse proxy" |
 | Reply box says "This person has not messaged this number" | Replies are allowed only in chats the customer started (anti-ban rule) |
 | Dashboard reply shows *Failed* in red | Same causes as a failed bot reply (wrong key, instance logged out); the reason is under the message |
+| Coolify deploy stops with `required variable … is missing a value` | Fill that variable in Coolify → Environment Variables, then Deploy again |
+| `https://bot.avptechsolution.com` shows `404 page not found` or a certificate warning | The domain is not set on the `app` service, or `:3000` is missing from it. A new certificate can take a minute |
+| App log: `password authentication failed` after a change in Coolify | `POSTGRES_PASSWORD` was changed after the database was created. Put the old value back |
+| `backup.log`: `expected 1 running database container … found 0` | The application is stopped in Coolify, or it was deployed from a compose file without the `avp.whatsapp-bot.role` labels |
 
 ---
 
@@ -222,3 +299,11 @@ The inbox listens on `GET /api/clients/:id/events` (Server-Sent Events, a ping e
 7. **Contacts** me sab customers ki list aur **Export CSV**; **Stats** me 7 / 30 / 90 din ke numbers aur chart.
 8. Tests: `pnpm test`.
 9. Logs: `docker compose logs -f app`. Koi reply nahi aa raha? Upar "Common errors" table dekhiye.
+
+**Server par (Coolify)**
+
+10. Coolify me **+ New → Public Repository** → yeh GitHub repo, branch `main`, Build Pack `Docker Compose`, file `/docker-compose.coolify.yml`. `app` service ka domain `https://bot.avptechsolution.com:3000` rakhiye.
+11. Environment Variables me `POSTGRES_PASSWORD`, `APP_ENCRYPTION_KEY` aur `GEMINI_API_KEY` khud bhariye (commands upar "First deploy" me hain). `APP_ENCRYPTION_KEY` ki copy password manager me rakhiye aur use kabhi mat badaliye. `EVOLUTION_DRY_RUN=true` hi rehne dijiye jab tak webhook n8n se is app par nahi aata. Phir **Deploy**.
+12. Pehla login: Coolify ka **Terminal** (container `app`) → `node dist/scripts/create-admin.js`. Update ke liye GitHub par push karke Coolify me **Redeploy** dabaiye.
+13. Backup roz raat 2:30 baje (IST) `/var/backups/avp-whatsapp-bot/` me banta hai, 7 din tak rakha jata hai. Abhi turant backup: `/opt/avp-whatsapp-bot/backup.sh`.
+14. Backup sahi hai ya nahi, live data chhede bina: `/opt/avp-whatsapp-bot/restore.sh --check <file>`. Asli restore: `/opt/avp-whatsapp-bot/restore.sh <file>` — `restore` type karna padega, pehle abhi ka backup apne aap banta hai.

@@ -1,7 +1,7 @@
 # AVP WhatsApp Bot: app + PostgreSQL 16.
 # Local:  docker compose up -d --build      (needs .env, see .env.example)
-# Ports are bound to 127.0.0.1 only. On the VPS the existing reverse proxy forwards
-# bot.avptechsolution.com to the app (milestone 4).
+# Ports are bound to 127.0.0.1 only. The VPS does not use this file: Coolify runs
+# docker-compose.coolify.yml (see README, "Production on the VPS").
 name: avp-whatsapp-bot
 
 services:

@@ -1,0 +1,74 @@
+# AVP WhatsApp Bot on Coolify (build pack "Docker Compose", compose file /docker-compose.coolify.yml).
+# Coolify adds the Traefik labels and the HTTPS certificate for the domain set on the `app`
+# service (https://bot.avptechsolution.com:3000), so no ports are published on the host.
+# Every ${VAR} below shows up in Coolify's Environment Variables tab; ${VAR:?} must be filled there.
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-bot}:${POSTGRES_PASSWORD:?}@db:5432/${POSTGRES_DB:-whatsapp_bot}
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: "3000"
+      APP_ENCRYPTION_KEY: ${APP_ENCRYPTION_KEY:?}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:?}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://bot.avptechsolution.com}
+      # true until the webhook is switched to this app (milestone 5)
+      EVOLUTION_DRY_RUN: ${EVOLUTION_DRY_RUN:-true}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      APP_TIMEZONE: ${APP_TIMEZONE:-Asia/Kolkata}
+      HUMAN_TAKEOVER_PAUSE_MINUTES: ${HUMAN_TAKEOVER_PAUSE_MINUTES:-30}
+      HANDOFF_PAUSE_HOURS: ${HANDOFF_PAUSE_HOURS:-24}
+      CONTACT_REPLY_GAP_MS: ${CONTACT_REPLY_GAP_MS:-3000}
+      INSTANCE_RATE_LIMIT_PER_MINUTE: ${INSTANCE_RATE_LIMIT_PER_MINUTE:-30}
+      TYPING_DELAY_MS: ${TYPING_DELAY_MS:-1500}
+      AI_TIMEOUT_MS: ${AI_TIMEOUT_MS:-20000}
+      AI_HISTORY_LIMIT: ${AI_HISTORY_LIMIT:-10}
+    expose:
+      - "3000"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 40s
+      retries: 3
+    labels:
+      # Lets the backup and restore commands find this container without Coolify's generated name
+      - avp.whatsapp-bot.role=app
+    # The VPS also runs Evolution API and n8n: cap memory and log size so this app cannot starve them
+    mem_limit: 512m
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-bot}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      POSTGRES_DB: ${POSTGRES_DB:-whatsapp_bot}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    labels:
+      - avp.whatsapp-bot.role=db
+    mem_limit: 512m
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+volumes:
+  pgdata:
