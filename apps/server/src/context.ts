@@ -1,0 +1,53 @@
+import type { Logger } from 'pino';
+import { SessionService } from './auth/session.js';
+import { GeminiReplier, type AiReplier } from './bot/ai.js';
+import { BotProcessor } from './bot/processor.js';
+import { PrismaBotStore } from './bot/store.js';
+import type { AppConfig } from './config.js';
+import type { Db } from './db.js';
+import { DryRunEvolutionClient, EvolutionClient, type EvolutionApi } from './evolution/client.js';
+import { EventBus } from './events.js';
+import { SecretBox } from './lib/crypto.js';
+
+/** Everything the routes need, wired once at startup. */
+export interface AppContext {
+  config: AppConfig;
+  db: Db;
+  log: Logger;
+  secrets: SecretBox;
+  sessions: SessionService;
+  evolution: EvolutionApi;
+  ai: AiReplier;
+  events: EventBus;
+  processor: BotProcessor;
+}
+
+export function createContext(config: AppConfig, db: Db, log: Logger): AppContext {
+  const secrets = new SecretBox(config.APP_ENCRYPTION_KEY);
+  const realEvolution = new EvolutionClient(log.child({ mod: 'evolution' }));
+  const evolution: EvolutionApi = config.EVOLUTION_DRY_RUN
+    ? new DryRunEvolutionClient(log.child({ mod: 'evolution' }), realEvolution)
+    : realEvolution;
+  const ai = new GeminiReplier(config.GEMINI_API_KEY, config.AI_TIMEOUT_MS);
+  const events = new EventBus();
+  const processor = new BotProcessor({
+    store: new PrismaBotStore(db),
+    evolution,
+    ai,
+    secrets,
+    events,
+    log: log.child({ mod: 'bot' }),
+    config: {
+      dryRun: config.EVOLUTION_DRY_RUN,
+      humanTakeoverPauseMs: config.HUMAN_TAKEOVER_PAUSE_MINUTES * 60_000,
+      handoffPauseMs: config.HANDOFF_PAUSE_HOURS * 3_600_000,
+      contactReplyGapMs: config.CONTACT_REPLY_GAP_MS,
+      instanceRateLimitPerMinute: config.INSTANCE_RATE_LIMIT_PER_MINUTE,
+      typingDelayMs: config.TYPING_DELAY_MS,
+      aiHistoryLimit: config.AI_HISTORY_LIMIT,
+      maxConcurrentJobs: config.MAX_CONCURRENT_JOBS,
+    },
+  });
+  const sessions = new SessionService(db, config.PUBLIC_BASE_URL.startsWith('https://'));
+  return { config, db, log, secrets, sessions, evolution, ai, events, processor };
+}

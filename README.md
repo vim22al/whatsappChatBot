@@ -1,0 +1,224 @@
+# AVP WhatsApp Bot
+
+Self-hosted, multi-client WhatsApp chatbot platform by **AVP Tech Solution**.
+It receives Evolution API webhooks, answers with a fixed menu or Gemini AI, and hands over to a human when asked.
+First client: **Humara Doctor** (replaces the n8n workflow `Humara Doctor - WhatsApp Chatbot`).
+
+> Status: **milestone 3** — bot engine (webhook, filters, menu, Gemini, Docker), dashboard (login, clients, bot settings, test chat) and the team tools: live inbox with manual replies, contacts with CSV export, and stats. Next: VPS deployment and backups (milestone 4).
+
+## Architecture
+
+```
+ WhatsApp user                                          Admin / agent (browser)
+      │                                                 │
+      ▼                                                 │ dashboard (React SPA)
+ Evolution API v2 (evo.avptechsolution.com)             │ + /api/* with session cookie
+ one instance per client                                │
+      │ POST /webhook/evolution/:slug/:secret           │
+      │ (MESSAGES_UPSERT only)                          │
+      ▼                                                 ▼
+ ┌───────────────────────── AVP WhatsApp Bot (Fastify, Node 22) ─────────────────────────┐
+ │ webhook route ──► 200 at once, 404 on wrong secret      auth · clients · bot settings │
+ │      │                                                   test chat (same reply logic) │
+ │      │                                          inbox · contacts · stats · live (SSE) │
+ │      ▼                                                                                │
+ │ parse + filters (groups, status, newsletters, reactions, @lid → phone JID)            │
+ │      │                                                                                │
+ │      ▼                                                                                │
+ │ per-contact queue (1 at a time, in order) ─► dedup by message id (DB unique)          │
+ │      │                                                                                │
+ │      ├─ fromMe (staff on phone) ─► store as agent msg, pause bot 30 min               │
+ │      └─ customer ─► paused/off? ─► greeting? ─► menu number? ─► handoff? ─► Gemini    │
+ │                                                                     │                 │
+ │ dashboard reply (agent, pauses bot 30 min) ────────────────────────►┤                 │
+ │                                                                     ▼                 │
+ │ sender: typing 1.5 s ─► 3 s gap per contact ─► per-instance rate limit ─► sendText    │
+ │         (retry 3× on 5xx/network, never on 4xx; every outgoing message stored)        │
+ └────────────────────┬───────────────────────────────────────────────┬──────────────────┘
+                      ▼                                               ▼
+              PostgreSQL 16 (Prisma)                       Google Gemini (@google/genai)
+```
+
+Code map (`apps/server/src`):
+
+| File | What it does |
+| --- | --- |
+| `routes/webhook.ts` | Webhook endpoint, secret check, immediate 200 |
+| `bot/extract.ts` | Event filter, chat filters, `@lid` handling, text extraction |
+| `bot/text.ts` | Normaliser + greeting / menu / handoff matchers (port of the n8n Code node) |
+| `bot/engine.ts` | Reply order (paused → greeting → menu → handoff → AI), welcome menu rendering |
+| `bot/prompt.ts` | System prompt = global safety rules + client prompt + knowledge base |
+| `bot/ai.ts` | Gemini call (temperature 0.4, 800 tokens, 20 s timeout, last 10 messages) |
+| `bot/processor.ts` | Queues, rate limits, pause/takeover, handoff, sending, storing |
+| `evolution/client.ts` | Evolution API calls with retries (sendText, sendPresence, connectionState, webhook/set) |
+| `lib/crypto.ts` | AES-256-GCM for stored secrets |
+| `auth/*` | Passwords (argon2id), sessions (httpOnly cookie, only a hash in the DB), role checks |
+| `routes/auth.ts` | Login (rate limited), logout, current user |
+| `routes/clients.ts` | Clients, Test connection, Set webhook, bot settings, test chat |
+| `routes/inbox.ts` | Inbox: chat list with filters and search, messages, manual reply, pause / resume, tags, notes |
+| `routes/events.ts` | Live updates for the dashboard (Server-Sent Events) |
+| `routes/contacts.ts` | Contacts table and CSV export |
+| `routes/stats.ts` | Stats per day in the app time zone |
+| `bot/test-chat.ts` | Runs the WhatsApp reply logic on draft settings, without sending or storing |
+| `routes/web.ts` | Serves the dashboard (`apps/web` build) with SPA fallback |
+| `scripts/create-admin.ts` | Creates a user or resets a password (asks for it, never on the command line) |
+
+Dashboard (`apps/web`): React + Vite + Tailwind + shadcn/ui. In production the server serves its build; there is no separate web server.
+
+## Run locally
+
+Requirements: Node.js 22+, pnpm 9 (`corepack enable`), Docker Desktop.
+
+```powershell
+pnpm install
+copy .env.example .env        # then fill POSTGRES_PASSWORD, DATABASE_URL, APP_ENCRYPTION_KEY
+```
+
+**Option A: everything in Docker**
+
+```powershell
+docker compose up -d --build
+docker compose logs -f app
+```
+
+Migrations and the Humara Doctor seed run automatically on start. The app listens on http://localhost:3000.
+Create the first login (it asks for the password):
+
+```powershell
+docker compose exec app node dist/scripts/create-admin.js
+```
+
+**Option B: database in Docker, app with hot reload**
+
+```powershell
+docker compose up -d db
+pnpm --filter server db:deploy
+pnpm db:seed
+pnpm create-admin
+pnpm dev
+```
+
+`pnpm dev` starts the API on http://localhost:3000 and the dashboard with hot reload on http://localhost:5173 (it forwards `/api` to port 3000).
+To try the production build locally: `pnpm build`, then `pnpm --filter server dev` and open http://localhost:3000.
+
+### Try it without WhatsApp
+
+Set `EVOLUTION_DRY_RUN=true` in `.env`: replies are logged and stored, never sent.
+
+```powershell
+pnpm simulate                     # all scenarios, shows what the bot replied
+pnpm simulate -- --list           # list scenarios
+pnpm simulate -- --only ai --text "Appointment kaise book karein?"
+```
+
+Without `GEMINI_API_KEY` AI questions get the fallback reply (that is also a scenario worth testing).
+
+### Tests
+
+```powershell
+pnpm test
+pnpm typecheck
+```
+
+Covered: menu matcher, text extraction, filters, `@lid` handling, reply order, dedup, fromMe takeover, handoff, AI fallback, Evolution retries, webhook route, encryption, and the API against a real Postgres (PGlite, in memory): login, rate limit, sessions, roles, clients, Test connection / Set webhook, bot settings, test chat, dashboard files, inbox (filters, search, paging, client isolation), manual replies (queue, pause, failures, refusals), pause / resume, tags, notes, contacts, CSV export, stats and live updates.
+
+## Dashboard
+
+| Role | Can do |
+| --- | --- |
+| `superadmin` | Everything: all clients, connection settings, Set webhook, and the inbox, contacts, stats and bot settings of every client (a client picker appears with 2+ clients) |
+| `client_admin` | Their own client: inbox, contacts (CSV export), stats, bot settings and test chat (not the Evolution URL / key) |
+| `agent` | Their own client's inbox only: read chats, reply, pause / resume the bot, tags, notes |
+
+Users are created from the command line only (`pnpm create-admin`, or the Docker command above). Running it again with the same email resets the password and logs that user out everywhere.
+
+### Add a client
+
+1. **Clients → New client**: name, slug (goes into the webhook URL, cannot change later), Evolution URL (`https://evo.avptechsolution.com`, without `/manager`), instance name exactly as in the Evolution manager, API key, optional admin WhatsApp number for handoff alerts. Tick **Healthcare client** for medical businesses.
+2. **Test connection** must show `state: open`. `close` / `connecting` = scan the QR code in the Evolution manager first.
+3. **Bot settings**: welcome menu, menu items, keywords, replies, AI instructions, knowledge base. Try it in **Test chat** (it uses the unsaved text, nothing goes to WhatsApp), then **Save changes**.
+4. **Set webhook** (asks to confirm): points the instance's webhook to this app with `MESSAGES_UPSERT` only. This replaces the instance's current webhook (for example n8n). Not available while `EVOLUTION_DRY_RUN=true`.
+
+### Inbox
+
+**Inbox** shows every chat of the client, newest first, and updates live (the dot next to the title says *Live*). Filters: **All**, **Needs human** (the customer asked for a person) and **Paused** (the bot is quiet in that chat). Search finds a name, number, tag or message text.
+
+- **Reply**: the text goes out on WhatsApp from the client's number. It uses the same per-contact queue, 3 s gap and per-instance rate limit as the bot, and pauses the bot in that chat for 30 minutes (`HUMAN_TAKEOVER_PAUSE_MINUTES`) so it does not talk over you. You can only reply in a chat where the customer wrote first (no cold messages), and not while the client is disabled.
+- **Pause bot** for 30 min / 1 h / 24 h / 7 days, or **Resume bot**. **Mark as handled** clears *Needs human*.
+- **Tags** (saved right away, searchable) and **Notes** (only your team sees them; agents can delete only their own).
+- Message labels: *Bot · menu / AI / handoff…*, *You (dashboard)* for replies sent here, *Staff (phone)* for replies typed on the client's phone. A failed send is shown in red with the reason.
+
+### Contacts and CSV export
+
+**Contacts** lists everyone who wrote to the number, with tags, message count, first / last message and status. **Export CSV** downloads all contacts (UTF-8 with BOM, so Excel shows Hindi and emoji correctly; dates in `APP_TIMEZONE`). Text that starts with `=`, `+`, `-` or `@` gets a leading `'` so a spreadsheet never runs it as a formula. Every export is written to the audit log.
+
+### Stats
+
+**Stats** for the last 7, 30 or 90 days: customer messages, customers who wrote (and how many were new), bot replies (menu, AI, handoff, fallback), human replies (dashboard and phone), handoffs, AI fallbacks and failed sends, plus a chart per day with a table view. *Right now* shows the chats waiting for a human and the paused chats. Days follow `APP_TIMEZONE`.
+
+### Live updates behind a reverse proxy
+
+The inbox listens on `GET /api/clients/:id/events` (Server-Sent Events, a ping every 25 s). The app sends `X-Accel-Buffering: no`, so Nginx does not buffer it; Traefik and Caddy need nothing. If the badge keeps saying *Offline, retrying*, make sure the proxy does not buffer that path and its read timeout is above 25 s (Nginx: `proxy_buffering off; proxy_read_timeout 1h;`). When the connection comes back, the inbox reloads everything, so nothing is missed while it was offline.
+
+### Update the knowledge base
+
+**Bot settings → Knowledge base**: edit the Markdown, check it in **Preview**, ask a few questions in **Test chat**, then **Save changes**. The next customer message uses it; no restart needed. The AI answers only from this text, so keep prices, timings, links and policies here.
+
+## Environment variables
+
+| Variable | Required | Default | Meaning |
+| --- | --- | --- | --- |
+| `DATABASE_URL` | yes | | PostgreSQL URL (Docker compose sets it for the app container) |
+| `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | yes (Docker) | `bot` / – / `whatsapp_bot` | Database container. Password: letters and digits only |
+| `APP_ENCRYPTION_KEY` | yes | | `openssl rand -base64 32`. Encrypts Evolution keys and webhook secrets. Never change it once clients exist |
+| `GEMINI_API_KEY` | for AI | | Google AI Studio key |
+| `PUBLIC_BASE_URL` | yes | `http://localhost:3000` | Used to build webhook URLs |
+| `EVOLUTION_DRY_RUN` | no | `false` | `true` = log instead of sending |
+| `LOG_LEVEL` | no | `info` | `debug` shows message previews |
+| `HUMAN_TAKEOVER_PAUSE_MINUTES` | no | `30` | Pause after staff replies from the phone |
+| `HANDOFF_PAUSE_HOURS` | no | `24` | Pause after a customer asks for a human |
+| `CONTACT_REPLY_GAP_MS` | no | `3000` | Minimum gap between replies to one contact |
+| `INSTANCE_RATE_LIMIT_PER_MINUTE` | no | `30` | Max messages per minute per Evolution instance |
+| `TYPING_DELAY_MS` | no | `1500` | "typing…" before each reply |
+| `AI_TIMEOUT_MS` / `AI_HISTORY_LIMIT` | no | `20000` / `10` | Gemini timeout and history length |
+| `APP_TIMEZONE` | no | `Asia/Kolkata` | Time zone for stats days and CSV dates (IANA name) |
+
+## Useful scripts
+
+| Command | What it does |
+| --- | --- |
+| `pnpm webhook-url humara-doctor` | Prints the client's full webhook URL (contains the secret: do not share) |
+| `pnpm db:seed` | Creates Humara Doctor if missing (never overwrites) |
+| `pnpm --filter server db:migrate` | Create a new migration after a schema change (dev only) |
+
+## Common errors
+
+| Symptom | Cause / fix |
+| --- | --- |
+| Reply status `failed`, error `401 … wrong Evolution API key` | The stored Evolution key is wrong. The global `AUTHENTICATION_API_KEY` works for every instance; an instance token only for its own instance |
+| Error `404 … must not end with /manager` (`Cannot POST /manager/...`) | Evolution URL is the manager UI. Use `https://evo.avptechsolution.com` |
+| No replies at all | Webhook not set on the instance, or `MESSAGES_UPSERT` not in its events, or wrong secret in the URL (app log shows `webhook rejected`) |
+| Replies are `[dry-run]` in the log | `EVOLUTION_DRY_RUN=true` |
+| Every AI answer is the fallback | `GEMINI_API_KEY` missing / wrong, or the model name is retired: check the `AI error` log line |
+| `Evolution API key is not set for this client` | Add the key: **Clients → Edit → API key** |
+| Login says "Too many attempts" | 10 wrong tries in 15 minutes for that email. Wait 15 minutes |
+| Forgot a password | Run `create-admin` again with the same email |
+| Test connection: `state: close` | WhatsApp is logged out on that instance: scan the QR code in the Evolution manager |
+| Dashboard shows a blank page after an update | Hard refresh (Ctrl+F5); the server must be restarted after `pnpm build` |
+| Inbox badge says *Offline, retrying* | The proxy buffers or cuts the live connection: see "Live updates behind a reverse proxy" |
+| Reply box says "This person has not messaged this number" | Replies are allowed only in chats the customer started (anti-ban rule) |
+| Dashboard reply shows *Failed* in red | Same causes as a failed bot reply (wrong key, instance logged out); the reason is under the message |
+
+---
+
+## Kaise chalayein (Hinglish)
+
+1. `pnpm install` chalaiye, phir `.env.example` ko `.env` me copy karke password, `APP_ENCRYPTION_KEY` aur (AI ke liye) `GEMINI_API_KEY` bhariye.
+2. `docker compose up -d --build` — database, migrations aur Humara Doctor ka seed apne aap ho jayega.
+3. Pehla login banaiye: `docker compose exec app node dist/scripts/create-admin.js` (password wahi poochega, chat ya command me mat likhiye). Phir http://localhost:3000 kholiye.
+4. **Clients** me client ki Evolution API key daaliye, **Test connection** dabaiye (`open` aana chahiye). **Bot settings** me menu, replies aur knowledge base badaliye, **Test chat** me check karke **Save changes** dabaiye.
+5. Local test ke liye `.env` me `EVOLUTION_DRY_RUN=true` rakhiye, phir `pnpm simulate` — har scenario ka result (menu, AI, handoff, fromMe pause, duplicate…) dikhega, WhatsApp pe kuch nahi jayega.
+6. **Inbox** me saari chats live dikhti hain. *Needs human* filter me woh customers hain jinhone insaan se baat karni chahi. Reply likhiye to WhatsApp pe client ke number se jayega aur bot us chat me 30 minute chup rahega. **Pause bot / Resume bot**, tags aur notes bhi wahin hain.
+7. **Contacts** me sab customers ki list aur **Export CSV**; **Stats** me 7 / 30 / 90 din ke numbers aur chart.
+8. Tests: `pnpm test`.
+9. Logs: `docker compose logs -f app`. Koi reply nahi aa raha? Upar "Common errors" table dekhiye.

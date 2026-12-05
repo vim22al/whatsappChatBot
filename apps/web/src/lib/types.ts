@@ -1,0 +1,177 @@
+// Shapes returned by the server API (apps/server/src/routes/*).
+
+export type Role = 'superadmin' | 'client_admin' | 'agent';
+
+export interface Me {
+  user: { id: string; email: string; role: Role; clientId: string | null };
+  client: { id: string; name: string; slug: string } | null;
+  app: { dryRun: boolean; geminiConfigured: boolean };
+}
+
+export interface ClientDto {
+  id: string;
+  name: string;
+  slug: string;
+  isActive: boolean;
+  evolutionUrl: string;
+  instanceName: string;
+  hasApiKey: boolean;
+  adminPhone: string | null;
+  geminiModel: string;
+  isHealthcare: boolean;
+  botEnabled: boolean;
+  webhookUrl: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** What a client_admin / agent sees in GET /api/clients. */
+export type ClientSummary = Pick<ClientDto, 'id' | 'name' | 'slug' | 'botEnabled' | 'isActive'> & Partial<ClientDto>;
+
+export interface ClientInput {
+  name: string;
+  slug?: string;
+  evolutionUrl: string;
+  instanceName: string;
+  apiKey?: string;
+  adminPhone: string;
+  geminiModel: string;
+  isHealthcare: boolean;
+  botEnabled: boolean;
+  isActive: boolean;
+}
+
+export interface MenuItem {
+  key: string;
+  title: string;
+  reply: string;
+}
+
+export interface BotSettings {
+  botEnabled: boolean;
+  welcomeMenu: string;
+  greetingKeywords: string[];
+  handoffKeywords: string[];
+  handoffReply: string;
+  nonTextReply: string;
+  fallbackReply: string;
+  systemPrompt: string;
+  knowledgeBase: string;
+  menuItems: MenuItem[];
+}
+
+export interface BotDto {
+  clientId: string;
+  name: string;
+  geminiModel: string;
+  isHealthcare: boolean;
+  settings: BotSettings;
+}
+
+export type TestChatKind = 'welcome' | 'menu_item' | 'handoff' | 'ai' | 'ai_fallback';
+
+export interface TestChatResult {
+  reply: string;
+  kind: TestChatKind;
+  note?: string;
+  error?: string;
+  ms?: number;
+}
+
+export type ConnectionResult = { ok: true; state: string } | { ok: false; status: number | null; error: string };
+export type SetWebhookResult = { ok: true } | { ok: false; status: number | null; error: string };
+
+// ---------- Inbox, contacts, stats (milestone 3) ----------
+
+export type Direction = 'in' | 'out';
+export type MessageSource = 'customer' | 'menu' | 'ai' | 'agent' | 'system';
+export type MessageStatus = 'received' | 'pending' | 'sent' | 'failed';
+
+export interface ContactDto {
+  id: string;
+  clientId: string;
+  name: string | null;
+  phone: string | null;
+  jid: string;
+  tags: string[];
+  needsHuman: boolean;
+  paused: boolean;
+  botPausedUntil: string | null;
+  firstSeenAt: string;
+  lastSeenAt: string;
+  lastMessageAt: string;
+}
+
+export interface MessageDto {
+  id: string;
+  direction: Direction;
+  source: MessageSource;
+  kind: string | null;
+  messageType: string | null;
+  text: string | null;
+  status: MessageStatus;
+  error: string | null;
+  createdAt: string;
+}
+
+export type InboxFilter = 'all' | 'needs_human' | 'paused';
+
+export interface ConversationDto extends ContactDto {
+  lastMessage: Pick<MessageDto, 'direction' | 'source' | 'kind' | 'messageType' | 'text' | 'status' | 'createdAt'> | null;
+}
+
+export interface ConversationsPage {
+  conversations: ConversationDto[];
+  nextCursor: string | null;
+  counts: { all: number; needsHuman: number; paused: number };
+}
+
+export interface MessagesPage {
+  messages: MessageDto[];
+  olderCursor: string | null;
+}
+
+export interface NoteDto {
+  id: string;
+  text: string;
+  createdAt: string;
+  author: string | null;
+  canDelete: boolean;
+}
+
+export interface ContactDetail {
+  contact: ContactDto;
+  client: { id: string; name: string; isActive: boolean };
+  canReply: boolean;
+  takeoverMinutes: number;
+  notes: NoteDto[];
+}
+
+export interface ContactsPage {
+  contacts: (ContactDto & { messageCount: number })[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+export interface StatsDto {
+  days: number;
+  timeZone: string;
+  since: string;
+  totals: {
+    incoming: number;
+    incomingNonText: number;
+    menuReplies: number;
+    aiReplies: number;
+    aiFallbacks: number;
+    handoffs: number;
+    nonTextNotices: number;
+    agentDashboard: number;
+    agentPhone: number;
+    failedSends: number;
+    activeContacts: number;
+    newContacts: number;
+  };
+  now: { needsHuman: number; paused: number };
+  series: { day: string; incoming: number; bot: number; agent: number }[];
+}

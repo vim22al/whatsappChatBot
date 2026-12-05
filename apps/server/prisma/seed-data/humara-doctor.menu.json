@@ -1,0 +1,62 @@
+{
+  "welcomeMenu": "Namaste 🙏 *Humara Doctor* me aapka swagat hai!\n_Your Doctor. Your Time. Your Healthcare._\n\nNeeche se ek number bhejein:\n{{menu}}\n\nYa apna sawal seedha likhiye, hum turant jawab denge.\nMenu dobara dekhne ke liye *menu* likhein.",
+  "greetingKeywords": [
+    "hi",
+    "hii",
+    "hiii",
+    "hello",
+    "helo",
+    "hey",
+    "hy",
+    "hlo",
+    "menu",
+    "start",
+    "namaste",
+    "namaskar",
+    "help"
+  ],
+  "menuItems": [
+    {
+      "key": "1",
+      "title": "Humara Doctor kya hai?",
+      "reply": "*Humara Doctor* ek Hospital Management aur Healthcare platform hai, *LYI - LockYourIdea Tech Pvt. Ltd.* ka product.\n\nYe hospitals, clinics, doctors, labs aur patients ko ek platform pe jodta hai:\n• Online appointment booking\n• Digital token aur queue management\n• *Live OPD Tracking*\n• Video consultation aur digital prescription\n\nAur jaankari: https://www.humaradoctor.in\nMenu ke liye *menu* likhein.",
+      "sortOrder": 1
+    },
+    {
+      "key": "2",
+      "title": "Appointment kaise book karein",
+      "reply": "*Appointment book karna bahut aasaan hai:* 📱\n1. Humara Doctor app kholein\n2. Doctor dhundhein\n3. Hospital aur time slot chunein\n4. Appointment book karein, aapko *digital token* milega\n5. *Live OPD* me apni baari track karein\n\nClinic ka QR code scan karke bhi book kar sakte hain.\nApp: https://play.google.com/store/apps/details?id=com.humara.doctor",
+      "sortOrder": 2
+    },
+    {
+      "key": "3",
+      "title": "Live OPD Tracking kya hai",
+      "reply": "*Live OPD Tracking* me aap phone pe dekh sakte hain:\n• Doctor ki OPD chal rahi hai ya nahi\n• Abhi kaunsa token chal raha hai\n• Aapka token number\n• Aapse pehle kitne patient hain\n\nIsse aap ghar se sahi time pe nikal sakte hain, ghanton line me nahi baithna padta.\n_Note: consultation ka time alag-alag hota hai, isliye ye wait kam hone ki guarantee nahi, par aapko poori jaankari rehti hai._",
+      "sortOrder": 3
+    },
+    {
+      "key": "4",
+      "title": "Hospital / Clinic ke liye software (Free Demo)",
+      "reply": "*Hospital / Clinic ke liye Humara Doctor* 🏥\n• Digital OPD, token aur queue management\n• Doctor-wise OPD sessions aur time slots\n• Admin, doctor, reception staff ke alag login\n• Digital prescription, video consultation\n• Reports & analytics, WhatsApp notifications\n• ABHA & HPRID integration\n\nSingle-doctor clinic se lekar bade hospital tak, sabke liye.\n*Free demo book karein:* https://www.humaradoctor.in/contact-us",
+      "sortOrder": 4
+    },
+    {
+      "key": "5",
+      "title": "Doctor registration",
+      "reply": "*Doctor registration* 👨‍⚕️\nDoctor Humara Doctor se judne ke liye Contact page pe enquiry bhejein (Interested In: _Doctor Registration_).\nHamari team aapka profile, OPD schedule aur token setup karwa degi.\n\nEnquiry: https://www.humaradoctor.in/contact-us",
+      "sortOrder": 5
+    },
+    {
+      "key": "6",
+      "title": "Smart Clinic / Pathology Lab partnership",
+      "reply": "*Partnership* 🤝\n• *Smart Clinic:* medical store / pharmacist patient ko register karke registered doctor se video consultation karwata hai, aur doctor digital prescription deta hai.\n• *Pathology Lab:* doctors, hospitals aur patients se digitally judiye.\n• *Rural Healthcare:* gaon ke GP ke liye digital booking, QR access aur Live OPD.\n\nPartnership enquiry: https://www.humaradoctor.in/contact-us",
+      "sortOrder": 6
+    },
+    {
+      "key": "7",
+      "title": "Patient App download",
+      "reply": "*Humara Doctor Patient App* 📲\nAndroid: https://play.google.com/store/apps/details?id=com.humara.doctor\niOS (iPhone) app jald aa raha hai.\n\nApp se doctor dhundhein, appointment book karein, token paayein aur Live OPD track karein.",
+      "sortOrder": 7
+    }
+  ]
+}

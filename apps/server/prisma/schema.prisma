@@ -1,0 +1,191 @@
+// AVP WhatsApp Bot - database schema (PostgreSQL 16)
+
+generator client {
+  provider            = "prisma-client"
+  output              = "../src/generated/prisma"
+  moduleFormat        = "esm"
+  importFileExtension = "js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Role {
+  superadmin
+  client_admin
+  agent
+}
+
+enum Direction {
+  in
+  out
+}
+
+enum MessageSource {
+  customer
+  menu
+  ai
+  agent
+  system
+}
+
+enum MessageStatus {
+  received
+  pending
+  sent
+  failed
+}
+
+model Client {
+  id                 String   @id @default(cuid())
+  name               String
+  slug               String   @unique
+  isActive           Boolean  @default(true)
+  evolutionUrl       String
+  instanceName       String
+  /// AES-256-GCM encrypted (see src/lib/crypto.ts). Null until set in the dashboard.
+  evolutionApiKeyEnc String?
+  /// AES-256-GCM encrypted. Part of the webhook URL.
+  webhookSecretEnc   String
+  /// Admin WhatsApp number for handoff alerts (digits only, with country code)
+  adminPhone         String?
+  geminiModel        String   @default("gemini-2.5-flash")
+  /// Adds the healthcare safety rules (no diagnosis / medicines, emergencies -> 108 / 112)
+  isHealthcare       Boolean  @default(false)
+  botEnabled         Boolean  @default(true)
+  systemPrompt       String   @default("")
+  knowledgeBase      String   @default("")
+  welcomeMenu        String   @default("")
+  greetingKeywords   String[] @default([])
+  handoffKeywords    String[] @default([])
+  /// Client-language texts. Empty = built-in English default.
+  handoffReply       String   @default("")
+  nonTextReply       String   @default("")
+  fallbackReply      String   @default("")
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  menuItems MenuItem[]
+  contacts  Contact[]
+  messages  Message[]
+  users     User[]
+}
+
+model MenuItem {
+  id        String @id @default(cuid())
+  clientId  String
+  client    Client @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  /// "1".."9"
+  key       String
+  title     String
+  reply     String
+  sortOrder Int    @default(0)
+
+  @@unique([clientId, key])
+  @@index([clientId, sortOrder])
+}
+
+model Contact {
+  id             String    @id @default(cuid())
+  clientId       String
+  client         Client    @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  /// WhatsApp JID we reply to, e.g. 919999999999@s.whatsapp.net
+  jid            String
+  phone          String?
+  name           String?
+  botPausedUntil DateTime?
+  needsHuman     Boolean   @default(false)
+  /// True after we sent the "please type your question" notice; cleared on the next text message.
+  awaitingText   Boolean   @default(false)
+  tags           String[]  @default([])
+  firstSeenAt    DateTime  @default(now())
+  lastSeenAt     DateTime  @default(now())
+  /// Last message in either direction (inbox ordering)
+  lastMessageAt  DateTime  @default(now())
+
+  messages Message[]
+  notes    Note[]
+
+  @@unique([clientId, jid])
+  @@index([clientId, lastMessageAt])
+}
+
+model Message {
+  id                 String        @id @default(cuid())
+  clientId           String
+  client             Client        @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  contactId          String
+  contact            Contact       @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  direction          Direction
+  source             MessageSource
+  /// Finer detail: welcome | menu_item | handoff | non_text | ai | ai_fallback | phone | manual
+  kind               String?
+  /// Evolution messageType for incoming messages (conversation, audioMessage, ...)
+  messageType        String?
+  text               String?
+  evolutionMessageId String?
+  status             MessageStatus
+  error              String?
+  createdAt          DateTime      @default(now())
+
+  @@unique([clientId, evolutionMessageId])
+  @@index([contactId, createdAt])
+  @@index([clientId, createdAt])
+}
+
+model Note {
+  id        String   @id @default(cuid())
+  contactId String
+  contact   Contact  @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  text      String
+  createdAt DateTime @default(now())
+
+  @@index([contactId, createdAt])
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String
+  role         Role
+  clientId     String?
+  client       Client?  @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  isActive     Boolean   @default(true)
+  lastLoginAt  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  notes     Note[]
+  auditLogs AuditLog[]
+  sessions  Session[]
+}
+
+/// Dashboard login session. The cookie holds a random token; only its SHA-256 is stored.
+model Session {
+  /// sha256(token), hex
+  id         String   @id
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  lastUsedAt DateTime @default(now())
+  ip         String?
+  userAgent  String?
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  action    String
+  details   Json?
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+}

@@ -1,0 +1,28 @@
+{
+  "name": "avp-whatsapp-bot",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AVP Tech Solution - self-hosted multi-client WhatsApp chatbot platform (Evolution API + Gemini)",
+  "packageManager": "pnpm@9.15.9",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "dev": "pnpm --parallel --filter server --filter web dev",
+    "build": "pnpm --filter web build && pnpm --filter server build",
+    "test": "pnpm -r test",
+    "typecheck": "pnpm -r typecheck",
+    "db:migrate": "pnpm --filter server db:migrate",
+    "db:seed": "pnpm --filter server db:seed",
+    "simulate": "pnpm --filter server simulate",
+    "webhook-url": "pnpm --filter server webhook-url",
+    "create-admin": "pnpm --filter server create-admin"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "@prisma/engines",
+      "prisma",
+      "esbuild"
+    ]
+  }
+}

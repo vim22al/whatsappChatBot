@@ -1,0 +1,10 @@
+**/node_modules
+**/dist
+**/coverage
+apps/server/src/generated
+.git
+.env
+.env.*
+!.env.example
+backups
+*.log

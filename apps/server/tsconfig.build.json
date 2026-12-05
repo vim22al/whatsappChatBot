@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "dist",
+    "sourceMap": false
+  },
+  "include": ["src", "prisma/seed.ts", "scripts/webhook-url.ts", "scripts/create-admin.ts"]
+}

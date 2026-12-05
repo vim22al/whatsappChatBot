@@ -1,0 +1,101 @@
+import { z } from 'zod';
+
+const trimmed = (max: number) => z.string().trim().max(max);
+
+export const SlugSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .min(2)
+  .max(50)
+  .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'Use lowercase letters, digits and dashes (e.g. humara-doctor)');
+
+export const EvolutionUrlSchema = z
+  .string()
+  .trim()
+  .url('Enter a full URL, e.g. https://evo.avptechsolution.com')
+  .transform((u) => u.replace(/\/+$/, ''))
+  .refine((u) => /^https?:\/\//i.test(u), 'Must start with https:// or http://')
+  .refine((u) => !/\/manager$/i.test(u), 'Use the base URL without /manager (that is the manager UI)');
+
+/** Digits only with country code, or empty -> null */
+export const PhoneSchema = z
+  .string()
+  .trim()
+  .transform((s) => s.replace(/\D/g, ''))
+  .refine((s) => s === '' || (s.length >= 8 && s.length <= 15), 'Enter the number with country code, e.g. 919876543210')
+  .transform((s) => (s === '' ? null : s));
+
+export const GeminiModelSchema = z
+  .string()
+  .trim()
+  .min(3)
+  .max(100)
+  .regex(/^[a-zA-Z0-9.\-_/]+$/, 'Invalid model name');
+
+const clientFields = {
+  name: trimmed(100).min(1, 'Name is required'),
+  evolutionUrl: EvolutionUrlSchema,
+  instanceName: trimmed(100).min(1, 'Instance name is required'),
+  /** Write-only. Omitted or empty = keep the stored key. */
+  apiKey: z.string().trim().max(500).optional(),
+  adminPhone: PhoneSchema.optional(),
+  geminiModel: GeminiModelSchema.default('gemini-2.5-flash'),
+  isHealthcare: z.boolean().default(false),
+  botEnabled: z.boolean().default(true),
+  isActive: z.boolean().default(true),
+};
+
+export const ClientCreateSchema = z.object({ ...clientFields, slug: SlugSchema });
+
+export const ClientUpdateSchema = z
+  .object({
+    name: clientFields.name,
+    evolutionUrl: clientFields.evolutionUrl,
+    instanceName: clientFields.instanceName,
+    apiKey: clientFields.apiKey,
+    adminPhone: clientFields.adminPhone,
+    geminiModel: GeminiModelSchema,
+    isHealthcare: z.boolean(),
+    botEnabled: z.boolean(),
+    isActive: z.boolean(),
+  })
+  .partial();
+
+const Keyword = z.string().trim().min(1).max(60);
+
+export const MenuItemSchema = z.object({
+  key: z.string().trim().regex(/^[1-9]$/, 'Menu number must be 1-9'),
+  title: trimmed(100).min(1, 'Menu title is required'),
+  reply: z.string().trim().min(1, 'Menu reply is required').max(4000),
+});
+
+export const BotSettingsSchema = z.object({
+  botEnabled: z.boolean(),
+  welcomeMenu: z.string().max(4000),
+  greetingKeywords: z.array(Keyword).max(50),
+  handoffKeywords: z.array(Keyword).max(50),
+  handoffReply: z.string().max(2000),
+  nonTextReply: z.string().max(2000),
+  fallbackReply: z.string().max(2000),
+  systemPrompt: z.string().max(10_000),
+  knowledgeBase: z.string().max(100_000),
+  menuItems: z
+    .array(MenuItemSchema)
+    .max(9)
+    .refine((items) => new Set(items.map((i) => i.key)).size === items.length, 'Each menu number can be used only once'),
+});
+
+export type BotSettingsInput = z.infer<typeof BotSettingsSchema>;
+
+export const TestChatSchema = z.object({
+  /** Draft settings from the editor (unsaved changes can be tested). */
+  settings: BotSettingsSchema,
+  /** Conversation so far, oldest first. */
+  history: z
+    .array(z.object({ role: z.enum(['customer', 'bot']), text: z.string().max(5000) }))
+    .max(40)
+    .default([]),
+  text: z.string().trim().min(1).max(2000),
+  customerName: z.string().trim().max(60).optional(),
+});

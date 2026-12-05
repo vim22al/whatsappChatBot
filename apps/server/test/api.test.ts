@@ -1,0 +1,383 @@
+/**
+ * Dashboard API + database integration tests on a real PostgreSQL (PGlite).
+ * Evolution and Gemini are faked: nothing leaves the machine.
+ */
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import type { FastifyInstance } from 'fastify';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { buildApp } from '../src/app.js';
+import { hashPassword } from '../src/auth/password.js';
+import { SessionService } from '../src/auth/session.js';
+import { BotProcessor } from '../src/bot/processor.js';
+import { PrismaBotStore } from '../src/bot/store.js';
+import { loadConfig } from '../src/config.js';
+import type { AppContext } from '../src/context.js';
+import { EventBus } from '../src/events.js';
+import { SecretBox } from '../src/lib/crypto.js';
+import { FakeAi, FakeEvolution, makeClient, n8n, silentLog, testConfig, upsert } from './helpers.js';
+import { startTestDb, type TestDb } from './pg.js';
+
+const PASSWORD = 'correct horse battery';
+const key = randomBytes(32).toString('base64');
+const secrets = new SecretBox(key);
+
+let t: TestDb;
+let evo: FakeEvolution;
+let ai: FakeAi;
+let ctx: AppContext;
+let app: FastifyInstance;
+let hdId: string;
+let otherId: string;
+
+async function makeApp(webDir: string | null = null): Promise<FastifyInstance> {
+  return buildApp(ctx, { webDir });
+}
+
+beforeAll(async () => {
+  t = await startTestDb();
+  const config = loadConfig({
+    DATABASE_URL: t.url,
+    APP_ENCRYPTION_KEY: key,
+    PUBLIC_BASE_URL: 'https://bot.example.test/',
+    GEMINI_API_KEY: 'x',
+  });
+  evo = new FakeEvolution();
+  ai = new FakeAi();
+  ctx = {
+    config,
+    db: t.db,
+    log: silentLog,
+    secrets,
+    sessions: new SessionService(t.db, true),
+    evolution: evo,
+    ai,
+    events: new EventBus(),
+    processor: new BotProcessor({ store: new PrismaBotStore(t.db), evolution: evo, ai, secrets, log: silentLog, config: testConfig }),
+  };
+
+  const hd = makeClient();
+  const created = await t.db.client.create({
+    data: {
+      name: hd.name,
+      slug: hd.slug,
+      evolutionUrl: hd.evolutionUrl,
+      instanceName: hd.instanceName,
+      evolutionApiKeyEnc: secrets.encrypt('instance-key-hd'),
+      webhookSecretEnc: secrets.encrypt('hd-secret'),
+      isHealthcare: true,
+      welcomeMenu: hd.welcomeMenu,
+      greetingKeywords: hd.greetingKeywords,
+      handoffKeywords: hd.handoffKeywords,
+      handoffReply: hd.handoffReply,
+      fallbackReply: hd.fallbackReply,
+      systemPrompt: hd.systemPrompt,
+      knowledgeBase: hd.knowledgeBase,
+      menuItems: { create: hd.menuItems.map(({ key, title, reply, sortOrder }) => ({ key, title, reply, sortOrder })) },
+    },
+  });
+  hdId = created.id;
+  otherId = (
+    await t.db.client.create({
+      data: { name: 'Other', slug: 'other', evolutionUrl: 'https://evo.example.test', instanceName: 'other', webhookSecretEnc: secrets.encrypt('o') },
+    })
+  ).id;
+
+  const passwordHash = await hashPassword(PASSWORD);
+  await t.db.user.createMany({
+    data: [
+      { email: 'boss@avp.test', passwordHash, role: 'superadmin' },
+      { email: 'hd-admin@avp.test', passwordHash, role: 'client_admin', clientId: hdId },
+      { email: 'hd-agent@avp.test', passwordHash, role: 'agent', clientId: hdId },
+      { email: 'disabled@avp.test', passwordHash, role: 'superadmin', isActive: false },
+    ],
+  });
+  app = await makeApp();
+}, 60_000);
+
+afterAll(async () => {
+  await app?.close();
+  await t?.stop();
+});
+
+beforeEach(() => {
+  evo.sent = [];
+  evo.webhooks = [];
+  evo.failWith = null;
+  ai.calls = [];
+  ai.failWith = null;
+});
+
+async function login(email: string, password = PASSWORD, on: FastifyInstance = app) {
+  const res = await on.inject({ method: 'POST', url: '/api/auth/login', payload: { email, password } });
+  const c = res.cookies.find((x) => x.name === 'avp_sid');
+  return { res, cookie: c ? `avp_sid=${c.value}` : '', raw: c };
+}
+
+const cookies = new Map<string, string>();
+
+/** Request helper for a logged-in user (one login per user, so the login rate limit is not hit). */
+async function as(email: string) {
+  let cookie = cookies.get(email);
+  if (!cookie) {
+    cookie = (await login(email)).cookie;
+    cookies.set(email, cookie);
+  }
+  return (method: 'GET' | 'POST' | 'PUT' | 'PATCH', url: string, payload?: unknown) =>
+    app.inject({ method, url, payload: payload as object | undefined, headers: { cookie } });
+}
+
+describe('auth', () => {
+  it('rejects a wrong password and unknown emails with the same message', async () => {
+    const a = await login('boss@avp.test', 'wrong-password');
+    const b = await login('nobody@avp.test');
+    expect(a.res.statusCode).toBe(401);
+    expect(b.res.statusCode).toBe(401);
+    expect(a.res.json()).toEqual(b.res.json());
+  });
+
+  it('rejects a disabled user', async () => {
+    expect((await login('disabled@avp.test')).res.statusCode).toBe(401);
+  });
+
+  it('logs in with an httpOnly, secure, SameSite=Strict cookie; only a hash is stored', async () => {
+    const { res, raw } = await login('boss@avp.test');
+    expect(res.statusCode).toBe(200);
+    expect(res.json().user).toMatchObject({ email: 'boss@avp.test', role: 'superadmin' });
+    expect(raw).toMatchObject({ httpOnly: true, secure: true, sameSite: 'Strict', path: '/' });
+    const sessions = await t.db.session.findMany();
+    expect(sessions.some((s) => s.id === raw!.value)).toBe(false);
+    expect(sessions[0]!.id).toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  it('me, logout, and the session is gone afterwards', async () => {
+    const { cookie } = await login('boss@avp.test');
+    const me = await app.inject({ method: 'GET', url: '/api/auth/me', headers: { cookie } });
+    expect(me.json()).toMatchObject({ user: { role: 'superadmin' }, app: { dryRun: false, geminiConfigured: true } });
+    await app.inject({ method: 'POST', url: '/api/auth/logout', headers: { cookie } });
+    expect((await app.inject({ method: 'GET', url: '/api/auth/me', headers: { cookie } })).statusCode).toBe(401);
+  });
+
+  it('401 without a cookie, 401 with a forged cookie', async () => {
+    expect((await app.inject({ method: 'GET', url: '/api/clients' })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'GET', url: '/api/clients', headers: { cookie: 'avp_sid=forged' } })).statusCode).toBe(401);
+  });
+
+  it('rate limits login attempts per IP + email', async () => {
+    const limited = await makeApp();
+    const codes: number[] = [];
+    for (let i = 0; i < 11; i++) codes.push((await login('boss@avp.test', 'wrong', limited)).res.statusCode);
+    expect(codes.slice(0, 10).every((c) => c === 401)).toBe(true);
+    expect(codes[10]).toBe(429);
+    // another account from the same IP is not locked out
+    expect((await login('hd-admin@avp.test', PASSWORD, limited)).res.statusCode).toBe(200);
+    await limited.close();
+  });
+
+  it('writes audit rows for logins', async () => {
+    const actions = (await t.db.auditLog.findMany()).map((a) => a.action);
+    expect(actions).toContain('login');
+    expect(actions).toContain('login.failed');
+  });
+});
+
+describe('roles', () => {
+  it('client_admin sees only their own client and cannot open client settings', async () => {
+    const req = await as('hd-admin@avp.test');
+    const list = (await req('GET', '/api/clients')).json();
+    expect(list.clients).toHaveLength(1);
+    expect(list.clients[0]).toEqual({ id: hdId, name: 'Humara Doctor', slug: 'humara-doctor', botEnabled: true, isActive: true });
+    expect((await req('GET', `/api/clients/${hdId}`)).statusCode).toBe(403);
+    expect((await req('POST', '/api/clients', {})).statusCode).toBe(403);
+    expect((await req('GET', `/api/clients/${otherId}/bot`)).statusCode).toBe(403);
+    expect((await req('GET', `/api/clients/${hdId}/bot`)).statusCode).toBe(200);
+  });
+
+  it('agent cannot open bot settings or the test chat', async () => {
+    const req = await as('hd-agent@avp.test');
+    expect((await req('GET', `/api/clients/${hdId}/bot`)).statusCode).toBe(403);
+    expect((await req('POST', `/api/clients/${hdId}/test-chat`, {})).statusCode).toBe(403);
+  });
+});
+
+describe('clients (superadmin)', () => {
+  it('lists clients with the webhook URL and without secrets', async () => {
+    const req = await as('boss@avp.test');
+    const res = await req('GET', '/api/clients');
+    const hd = res.json().clients.find((c: { slug: string }) => c.slug === 'humara-doctor');
+    expect(hd).toMatchObject({ hasApiKey: true, webhookUrl: 'https://bot.example.test/webhook/evolution/humara-doctor/hd-secret' });
+    expect(res.body).not.toContain('instance-key-hd');
+    expect(res.body).not.toContain('evolutionApiKeyEnc');
+  });
+
+  it('creates a client: encrypted key, random webhook secret, default keywords', async () => {
+    const req = await as('boss@avp.test');
+    const res = await req('POST', '/api/clients', {
+      name: 'City Clinic',
+      slug: 'City-Clinic',
+      evolutionUrl: 'https://evo.avptechsolution.com/',
+      instanceName: 'city clinic',
+      apiKey: 'city-key-123',
+      adminPhone: '+91 98765 43210',
+    });
+    expect(res.statusCode).toBe(201);
+    const c = res.json().client;
+    expect(c).toMatchObject({ slug: 'city-clinic', evolutionUrl: 'https://evo.avptechsolution.com', adminPhone: '919876543210', hasApiKey: true, geminiModel: 'gemini-2.5-flash' });
+    expect(c.webhookUrl).toMatch(/^https:\/\/bot\.example\.test\/webhook\/evolution\/city-clinic\/[\w-]{32}$/);
+    const row = await t.db.client.findUniqueOrThrow({ where: { id: c.id } });
+    expect(row.evolutionApiKeyEnc).not.toContain('city-key-123');
+    expect(secrets.decrypt(row.evolutionApiKeyEnc!)).toBe('city-key-123');
+    expect(row.greetingKeywords).toContain('namaste');
+    expect(row.welcomeMenu).toContain('{{menu}}');
+  });
+
+  it('validates: duplicate slug 409, /manager URL 400, bad slug 400', async () => {
+    const req = await as('boss@avp.test');
+    const base = { name: 'X', evolutionUrl: 'https://evo.example.test', instanceName: 'x' };
+    expect((await req('POST', '/api/clients', { ...base, slug: 'humara-doctor' })).statusCode).toBe(409);
+    const manager = await req('POST', '/api/clients', { ...base, slug: 'x1', evolutionUrl: 'https://evo.avptechsolution.com/manager' });
+    expect(manager.statusCode).toBe(400);
+    expect(manager.json().error).toMatch(/without \/manager/);
+    expect((await req('POST', '/api/clients', { ...base, slug: 'has space' })).statusCode).toBe(400);
+  });
+
+  it('PATCH: an empty apiKey keeps the stored key; a new one replaces it', async () => {
+    const req = await as('boss@avp.test');
+    await req('PATCH', `/api/clients/${otherId}`, { apiKey: 'first-key' });
+    await req('PATCH', `/api/clients/${otherId}`, { apiKey: '', name: 'Other Renamed', botEnabled: false });
+    const row = await t.db.client.findUniqueOrThrow({ where: { id: otherId } });
+    expect(secrets.decrypt(row.evolutionApiKeyEnc!)).toBe('first-key');
+    expect(row).toMatchObject({ name: 'Other Renamed', botEnabled: false });
+  });
+
+  it('test connection reports the instance state or the Evolution error', async () => {
+    const req = await as('boss@avp.test');
+    expect((await req('POST', `/api/clients/${hdId}/test-connection`)).json()).toEqual({ ok: true, state: 'open' });
+    evo.failWith = new Error('Unauthorized: wrong Evolution API key for this instance');
+    expect((await req('POST', `/api/clients/${hdId}/test-connection`)).json()).toMatchObject({ ok: false, error: /wrong Evolution API key/ });
+  });
+
+  it('set webhook needs an explicit confirm and uses the stored key + app URL', async () => {
+    const req = await as('boss@avp.test');
+    expect((await req('POST', `/api/clients/${hdId}/set-webhook`, {})).statusCode).toBe(400);
+    expect(evo.webhooks).toHaveLength(0);
+    const res = await req('POST', `/api/clients/${hdId}/set-webhook`, { confirm: true });
+    expect(res.json()).toEqual({ ok: true });
+    expect(evo.webhooks).toEqual([
+      { instance: 'vimal test', apiKey: 'instance-key-hd', url: 'https://bot.example.test/webhook/evolution/humara-doctor/hd-secret' },
+    ]);
+  });
+
+  it('client actions need an Evolution key', async () => {
+    const req = await as('boss@avp.test');
+    const noKey = await t.db.client.create({
+      data: { name: 'NoKey', slug: 'nokey', evolutionUrl: 'https://e.test', instanceName: 'n', webhookSecretEnc: secrets.encrypt('s') },
+    });
+    const res = await req('POST', `/api/clients/${noKey.id}/test-connection`);
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toMatch(/API key/);
+  });
+});
+
+describe('bot settings', () => {
+  it('saves menu items in the given order and the WhatsApp flow uses them', async () => {
+    const req = await as('hd-admin@avp.test');
+    const current = (await req('GET', `/api/clients/${hdId}/bot`)).json();
+    expect(current.settings.menuItems.map((m: { key: string }) => m.key)).toEqual(['1', '2', '3', '4', '5', '6', '7']);
+
+    const items = current.settings.menuItems.slice(0, 2).reverse(); // 2 then 1
+    const saved = await req('PUT', `/api/clients/${hdId}/bot`, { ...current.settings, menuItems: items, greetingKeywords: ['hi', 'menu'] });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json().settings.menuItems.map((m: { key: string }) => m.key)).toEqual(['2', '1']);
+
+    await app.inject({ method: 'POST', url: '/webhook/evolution/humara-doctor/hd-secret', payload: upsert({ text: 'menu' }) });
+    await new Promise((r) => setImmediate(r));
+    await ctx.processor.idle();
+    expect(evo.sent.at(-1)!.text).toMatch(/2️⃣ Appointment kaise book karein\n1️⃣ Humara Doctor kya hai\?/);
+
+    // restore
+    await req('PUT', `/api/clients/${hdId}/bot`, current.settings);
+  });
+
+  it('rejects duplicate menu numbers and numbers outside 1-9', async () => {
+    const req = await as('boss@avp.test');
+    const { settings } = (await req('GET', `/api/clients/${hdId}/bot`)).json();
+    const dup = await req('PUT', `/api/clients/${hdId}/bot`, { ...settings, menuItems: [settings.menuItems[0], settings.menuItems[0]] });
+    expect(dup.statusCode).toBe(400);
+    expect(dup.json().error).toMatch(/only once/);
+    const ten = await req('PUT', `/api/clients/${hdId}/bot`, { ...settings, menuItems: [{ key: '10', title: 'x', reply: 'y' }] });
+    expect(ten.statusCode).toBe(400);
+  });
+});
+
+describe('test chat (same logic, nothing sent, nothing stored)', () => {
+  async function chat(text: string, settingsPatch: Record<string, unknown> = {}, history: unknown[] = []) {
+    const req = await as('hd-admin@avp.test');
+    const { settings } = (await req('GET', `/api/clients/${hdId}/bot`)).json();
+    return (await req('POST', `/api/clients/${hdId}/test-chat`, { settings: { ...settings, ...settingsPatch }, history, text })).json();
+  }
+
+  it('greeting / menu number / handoff / AI', async () => {
+    const before = await t.db.message.count();
+    expect(await chat('hi')).toEqual({ reply: n8n.MENU, kind: 'welcome' });
+    expect(await chat('3️⃣')).toEqual({ reply: n8n.REPLIES['3'], kind: 'menu_item' });
+    expect(await chat('agent please')).toMatchObject({ kind: 'handoff', reply: 'Team will contact you.', note: /Needs human/ });
+    ai.reply = 'Live OPD se aap token dekh sakte hain.';
+    expect(await chat('Live OPD kya hai?', {}, [{ role: 'customer', text: 'hi' }, { role: 'bot', text: 'menu…' }])).toMatchObject({
+      kind: 'ai',
+      reply: 'Live OPD se aap token dekh sakte hain.',
+    });
+    expect(ai.calls.at(-1)!.history.map((h) => h.role)).toEqual(['user', 'model', 'user']);
+    expect(evo.sent).toHaveLength(0);
+    expect(await t.db.message.count()).toBe(before);
+  });
+
+  it('uses the unsaved draft (knowledge base and keywords)', async () => {
+    await chat('what is new?', { knowledgeBase: 'DRAFT KB TEXT' });
+    expect(ai.calls.at(-1)!.systemPrompt).toContain('DRAFT KB TEXT');
+    expect(await chat('yo', { greetingKeywords: ['yo'] })).toMatchObject({ kind: 'welcome' });
+  });
+
+  it('AI failure -> fallback with the error shown', async () => {
+    ai.failWith = new Error('model not found');
+    expect(await chat('price?')).toMatchObject({ kind: 'ai_fallback', reply: 'Our team will get back to you shortly.', error: 'AI: model not found' });
+  });
+});
+
+describe('database rules', () => {
+  it('dedup is enforced by the (clientId, evolutionMessageId) unique index', async () => {
+    const store = new PrismaBotStore(t.db);
+    const contact = await store.upsertContact({ clientId: hdId, jid: '911@s.whatsapp.net', phone: '911', name: 'A', touchSeen: true, now: new Date() });
+    const msg = { clientId: hdId, contactId: contact.id, direction: 'in' as const, source: 'customer' as const, text: 'hi', evolutionMessageId: 'DUP-1', status: 'received' as const };
+    expect(await store.insertMessage(msg)).not.toBeNull();
+    expect(await store.insertMessage(msg)).toBeNull();
+    expect(await store.insertMessage({ ...msg, clientId: otherId, contactId: (await store.upsertContact({ clientId: otherId, jid: '911@s.whatsapp.net', phone: '911', name: 'A', touchSeen: true, now: new Date() })).id })).not.toBeNull();
+  });
+
+  it('a duplicated webhook gives one stored message and one reply', async () => {
+    const body = upsert({ text: '5', id: 'WEBHOOK-DUP', remoteJid: '919000000555@s.whatsapp.net' });
+    for (let i = 0; i < 3; i++) await app.inject({ method: 'POST', url: '/webhook/evolution/humara-doctor/hd-secret', payload: body });
+    await new Promise((r) => setImmediate(r));
+    await ctx.processor.idle();
+    expect(await t.db.message.count({ where: { evolutionMessageId: 'WEBHOOK-DUP' } })).toBe(1);
+    expect(evo.sent.filter((s) => s.jid === '919000000555@s.whatsapp.net')).toHaveLength(1);
+  });
+});
+
+describe('dashboard files', () => {
+  it('serves index.html for app routes and JSON 404 for unknown API paths', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'web-'));
+    writeFileSync(join(dir, 'index.html'), '<!doctype html><title>AVP</title>');
+    const web = await makeApp(dir);
+    const page = await web.inject({ method: 'GET', url: '/clients/abc/bot' });
+    expect(page.statusCode).toBe(200);
+    expect(page.body).toContain('<title>AVP</title>');
+    expect(page.headers['x-frame-options']).toBe('DENY');
+    const api = await web.inject({ method: 'GET', url: '/api/nope' });
+    expect(api.statusCode).toBe(404);
+    expect(api.json()).toEqual({ error: 'Not found' });
+    await web.close();
+  });
+});

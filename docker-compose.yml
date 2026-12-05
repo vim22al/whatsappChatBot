@@ -1,0 +1,50 @@
+# AVP WhatsApp Bot: app + PostgreSQL 16.
+# Local:  docker compose up -d --build      (needs .env, see .env.example)
+# Ports are bound to 127.0.0.1 only. On the VPS the existing reverse proxy forwards
+# bot.avptechsolution.com to the app (milestone 4).
+name: avp-whatsapp-bot
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-bot}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-whatsapp_bot}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    ports:
+      # For pnpm dev and DB tools on this machine only. Never exposed publicly.
+      - "127.0.0.1:${DB_HOST_PORT:-5433}:5432"
+
+  app:
+    build: .
+    image: avp-whatsapp-bot:latest
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      # Overrides the DATABASE_URL from .env (that one is for pnpm dev outside Docker)
+      DATABASE_URL: postgresql://${POSTGRES_USER:-bot}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-whatsapp_bot}
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: "3000"
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${APP_HOST_PORT:-3000}:3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 40s
+      retries: 3
+
+volumes:
+  pgdata:
