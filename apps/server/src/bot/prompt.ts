@@ -8,7 +8,8 @@ export interface PromptClient {
 }
 
 export const GLOBAL_RULES = [
-  '- Reply in the same language and script the customer uses (Hindi, English or Hinglish in Roman script).',
+  // The welcome menu and the knowledge are often Hinglish; without "latest message" the model copied that language.
+  "- Reply in the language and script of the customer's latest message (Hindi, English or Hinglish in Roman script), even if earlier messages, the welcome menu or the knowledge use another language. If the customer asked for a specific language, keep using it.",
   '- Keep replies short and friendly: 2–6 lines. This is WhatsApp, not email.',
   '- Formatting: WhatsApp style only — *bold*, _italic_, simple line breaks and "•" bullets. No markdown headings, no **double stars**, no tables, no code blocks.',
   '- Answer ONLY from the KNOWLEDGE section. If the answer is not there, say the team will help. Do not guess.',

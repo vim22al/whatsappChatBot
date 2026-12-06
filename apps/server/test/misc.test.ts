@@ -62,7 +62,8 @@ describe('system prompt', () => {
 
   it('global rules + client prompt + knowledge, healthcare rules when flagged', () => {
     const p = buildSystemPrompt(client, 'Ramesh');
-    expect(p).toContain('same language and script');
+    expect(p).toContain("language and script of the customer's latest message");
+    expect(p).toContain('even if earlier messages, the welcome menu or the knowledge use another language');
     expect(p).toContain('2–6 lines');
     expect(p).toContain('Never invent prices');
     expect(p).toContain('108 / 112');
