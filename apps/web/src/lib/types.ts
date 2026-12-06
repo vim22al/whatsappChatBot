@@ -1,11 +1,14 @@
 // Shapes returned by the server API (apps/server/src/routes/*).
 
+import type { AiProvider } from './ai-providers';
+
 export type Role = 'superadmin' | 'client_admin' | 'agent';
 
 export interface Me {
   user: { id: string; email: string; role: Role; clientId: string | null };
   client: { id: string; name: string; slug: string } | null;
-  app: { dryRun: boolean; geminiConfigured: boolean };
+  /** aiMissing: names of active clients (in this user's scope) without an AI key */
+  app: { dryRun: boolean; aiMissing: string[] };
 }
 
 export interface ClientDto {
@@ -17,7 +20,10 @@ export interface ClientDto {
   instanceName: string;
   hasApiKey: boolean;
   adminPhone: string | null;
-  geminiModel: string;
+  aiProvider: AiProvider;
+  aiModel: string;
+  aiBaseUrl: string | null;
+  hasAiKey: boolean;
   isHealthcare: boolean;
   botEnabled: boolean;
   webhookUrl: string;
@@ -35,7 +41,11 @@ export interface ClientInput {
   instanceName: string;
   apiKey?: string;
   adminPhone: string;
-  geminiModel: string;
+  aiProvider: AiProvider;
+  aiModel: string;
+  /** Write-only: empty = keep the saved key */
+  aiApiKey?: string;
+  aiBaseUrl: string;
   isHealthcare: boolean;
   botEnabled: boolean;
   isActive: boolean;
@@ -63,7 +73,9 @@ export interface BotSettings {
 export interface BotDto {
   clientId: string;
   name: string;
-  geminiModel: string;
+  aiProvider: AiProvider;
+  aiModel: string;
+  hasAiKey: boolean;
   isHealthcare: boolean;
   settings: BotSettings;
 }
@@ -79,6 +91,7 @@ export interface TestChatResult {
 }
 
 export type ConnectionResult = { ok: true; state: string } | { ok: false; status: number | null; error: string };
+export type AiTestResult = { ok: true; ms: number; reply: string } | { ok: false; ms: number; error: string };
 export type SetWebhookResult = { ok: true } | { ok: false; status: number | null; error: string };
 
 // ---------- Inbox, contacts, stats (milestone 3) ----------

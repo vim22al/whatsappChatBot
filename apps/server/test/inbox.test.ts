@@ -35,7 +35,7 @@ const SITA = '919822222222@s.whatsapp.net';
 
 beforeAll(async () => {
   t = await startTestDb();
-  const config = loadConfig({ DATABASE_URL: t.url, APP_ENCRYPTION_KEY: key, GEMINI_API_KEY: 'x', APP_TIMEZONE: 'Asia/Kolkata' });
+  const config = loadConfig({ DATABASE_URL: t.url, APP_ENCRYPTION_KEY: key, APP_TIMEZONE: 'Asia/Kolkata' });
   evo = new FakeEvolution();
   const ai = new FakeAi();
   const events = new EventBus();

@@ -1,7 +1,8 @@
 import type { Logger } from 'pino';
 import { SessionService } from './auth/session.js';
-import { GeminiReplier, type AiReplier } from './bot/ai.js';
+import type { AiReplier } from './bot/ai.js';
 import { BotProcessor } from './bot/processor.js';
+import { ProviderReplier } from './bot/providers/index.js';
 import { PrismaBotStore } from './bot/store.js';
 import type { AppConfig } from './config.js';
 import type { Db } from './db.js';
@@ -28,7 +29,8 @@ export function createContext(config: AppConfig, db: Db, log: Logger): AppContex
   const evolution: EvolutionApi = config.EVOLUTION_DRY_RUN
     ? new DryRunEvolutionClient(log.child({ mod: 'evolution' }), realEvolution)
     : realEvolution;
-  const ai = new GeminiReplier(config.GEMINI_API_KEY, config.AI_TIMEOUT_MS);
+  // Each client brings its own provider, model and key (set in the dashboard)
+  const ai = new ProviderReplier(config.AI_TIMEOUT_MS);
   const events = new EventBus();
   const processor = new BotProcessor({
     store: new PrismaBotStore(db),

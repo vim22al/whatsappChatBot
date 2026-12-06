@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { AI_PROVIDERS } from '../bot/ai.js';
 
 const trimmed = (max: number) => z.string().trim().max(max);
 
@@ -26,12 +27,23 @@ export const PhoneSchema = z
   .refine((s) => s === '' || (s.length >= 8 && s.length <= 15), 'Enter the number with country code, e.g. 919876543210')
   .transform((s) => (s === '' ? null : s));
 
-export const GeminiModelSchema = z
+/** Model id as the provider names it, e.g. gemini-3.8-flash, claude-haiku-5-5, meta-llama/llama-4:free */
+export const AiModelSchema = z
   .string()
   .trim()
-  .min(3)
+  .min(2, 'Enter the model name')
   .max(100)
-  .regex(/^[a-zA-Z0-9.\-_/]+$/, 'Invalid model name');
+  .regex(/^[a-zA-Z0-9.\-_/:@]+$/, 'Invalid model name');
+
+export const AiProviderSchema = z.enum(AI_PROVIDERS);
+
+/** Base URL of an OpenAI-compatible API (the part before /chat/completions). Empty -> null. */
+export const AiBaseUrlSchema = z
+  .string()
+  .trim()
+  .transform((u) => u.replace(/\/+$/, '').replace(/\/chat\/completions$/i, ''))
+  .refine((u) => u === '' || /^https?:\/\/[^\s/]+/i.test(u), 'Enter a full URL, e.g. https://openrouter.ai/api/v1')
+  .transform((u) => (u === '' ? null : u));
 
 const clientFields = {
   name: trimmed(100).min(1, 'Name is required'),
@@ -40,7 +52,12 @@ const clientFields = {
   /** Write-only. Omitted or empty = keep the stored key. */
   apiKey: z.string().trim().max(500).optional(),
   adminPhone: PhoneSchema.optional(),
-  geminiModel: GeminiModelSchema.default('gemini-2.5-flash'),
+  aiProvider: AiProviderSchema.default('gemini'),
+  /** Empty or omitted = the provider's default model. */
+  aiModel: z.union([z.literal(''), AiModelSchema]).optional(),
+  /** Write-only. Omitted or empty = keep the stored key. */
+  aiApiKey: z.string().trim().max(500).optional(),
+  aiBaseUrl: AiBaseUrlSchema.nullable().optional(),
   isHealthcare: z.boolean().default(false),
   botEnabled: z.boolean().default(true),
   isActive: z.boolean().default(true),
@@ -55,7 +72,10 @@ export const ClientUpdateSchema = z
     instanceName: clientFields.instanceName,
     apiKey: clientFields.apiKey,
     adminPhone: clientFields.adminPhone,
-    geminiModel: GeminiModelSchema,
+    aiProvider: AiProviderSchema,
+    aiModel: clientFields.aiModel.unwrap(),
+    aiApiKey: clientFields.aiApiKey,
+    aiBaseUrl: AiBaseUrlSchema.nullable(),
     isHealthcare: z.boolean(),
     botEnabled: z.boolean(),
     isActive: z.boolean(),

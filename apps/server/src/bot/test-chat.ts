@@ -1,6 +1,7 @@
 import type { Logger } from 'pino';
+import type { SecretBox } from '../lib/crypto.js';
 import type { AiReplier, ChatTurn } from './ai.js';
-import { generateAiReply } from './ai-reply.js';
+import { generateAiReply, type AiSettings } from './ai-reply.js';
 import { decideReply } from './engine.js';
 
 export interface TestChatInput {
@@ -20,10 +21,9 @@ export interface TestChatInput {
   customerName?: string;
 }
 
-export interface TestChatClient {
+export interface TestChatClient extends AiSettings {
   name: string;
   isHealthcare: boolean;
-  geminiModel: string;
   adminPhone: string | null;
 }
 
@@ -36,11 +36,11 @@ export interface TestChatResult {
 }
 
 /**
- * Runs the same reply logic as WhatsApp (reply order, menu, handoff, Gemini) on draft settings,
+ * Runs the same reply logic as WhatsApp (reply order, menu, handoff, AI) on draft settings,
  * without sending anything and without touching the database.
  */
 export async function runTestChat(
-  deps: { ai: AiReplier; log: Logger; aiHistoryLimit: number },
+  deps: { ai: AiReplier; secrets: SecretBox; log: Logger; aiHistoryLimit: number },
   client: TestChatClient,
   input: TestChatInput,
 ): Promise<TestChatResult> {
@@ -76,10 +76,14 @@ export async function runTestChat(
       ].slice(-deps.aiHistoryLimit);
       const res = await generateAiReply(
         deps.ai,
+        deps.secrets,
         {
           name: client.name,
           isHealthcare: client.isHealthcare,
-          geminiModel: client.geminiModel,
+          aiProvider: client.aiProvider,
+          aiModel: client.aiModel,
+          aiApiKeyEnc: client.aiApiKeyEnc,
+          aiBaseUrl: client.aiBaseUrl,
           systemPrompt: settings.systemPrompt,
           knowledgeBase: settings.knowledgeBase,
           fallbackReply: settings.fallbackReply,

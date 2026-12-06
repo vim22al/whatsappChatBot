@@ -89,7 +89,7 @@ const SCENARIOS: Scenario[] = [
   { name: 'menu-dot', description: '"2." -> menu item 2', expect: 'reply', number: n('01'), bodies: () => [text(n('01'), '2.')] },
   {
     name: 'ai',
-    description: 'free question -> Gemini (fallback if GEMINI_API_KEY is missing)',
+    description: 'free question -> AI (fallback reply if the client has no AI key)',
     expect: 'reply',
     number: n('02'),
     bodies: () => [text(n('02'), args.text ?? 'Live OPD tracking kaise kaam karta hai?')],

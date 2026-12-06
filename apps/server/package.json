@@ -26,6 +26,7 @@
     "create-admin": "tsx --env-file-if-exists=../../.env scripts/create-admin.ts"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.17.0",
     "@fastify/cookie": "^11.1.5",
     "@fastify/rate-limit": "^11.3.0",
     "@fastify/static": "^11",

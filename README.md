@@ -1,10 +1,10 @@
 # AVP WhatsApp Bot
 
 Self-hosted, multi-client WhatsApp chatbot platform by **AVP Tech Solution**.
-It receives Evolution API webhooks, answers with a fixed menu or Gemini AI, and hands over to a human when asked.
+It receives Evolution API webhooks, answers with a fixed menu or AI (Gemini, OpenAI, Claude, Grok or any OpenAI-compatible API, chosen per client in the dashboard), and hands over to a human when asked.
 First client: **Humara Doctor** (replaces the n8n workflow `Humara Doctor - WhatsApp Chatbot`).
 
-> Status: **milestone 4** — bot engine (webhook, filters, menu, Gemini, Docker), dashboard (login, clients, bot settings, test chat), the team tools (live inbox with manual replies, contacts with CSV export, stats), and production on the VPS through Coolify with daily database backups. Next: switch the `vimal test` webhook from n8n to this app (milestone 5).
+> Status: **milestone 4** — bot engine (webhook, filters, menu, AI, Docker), dashboard (login, clients with their own AI provider and key, bot settings, test chat), the team tools (live inbox with manual replies, contacts with CSV export, stats), and production on the VPS through Coolify with daily database backups. Next: switch the `vimal test` webhook from n8n to this app (milestone 5).
 
 ## Architecture
 
@@ -28,7 +28,7 @@ First client: **Humara Doctor** (replaces the n8n workflow `Humara Doctor - What
  │ per-contact queue (1 at a time, in order) ─► dedup by message id (DB unique)          │
  │      │                                                                                │
  │      ├─ fromMe (staff on phone) ─► store as agent msg, pause bot 30 min               │
- │      └─ customer ─► paused/off? ─► greeting? ─► menu number? ─► handoff? ─► Gemini    │
+ │      └─ customer ─► paused/off? ─► greeting? ─► menu number? ─► handoff? ─► AI        │
  │                                                                     │                 │
  │ dashboard reply (agent, pauses bot 30 min) ────────────────────────►┤                 │
  │                                                                     ▼                 │
@@ -36,7 +36,8 @@ First client: **Humara Doctor** (replaces the n8n workflow `Humara Doctor - What
  │         (retry 3× on 5xx/network, never on 4xx; every outgoing message stored)        │
  └────────────────────┬───────────────────────────────────────────────┬──────────────────┘
                       ▼                                               ▼
-              PostgreSQL 16 (Prisma)                       Google Gemini (@google/genai)
+              PostgreSQL 16 (Prisma)                  the client's AI provider (Gemini, OpenAI,
+                                                        Claude, Grok or OpenAI-compatible)
 ```
 
 Code map (`apps/server/src`):
@@ -48,13 +49,14 @@ Code map (`apps/server/src`):
 | `bot/text.ts` | Normaliser + greeting / menu / handoff matchers (port of the n8n Code node) |
 | `bot/engine.ts` | Reply order (paused → greeting → menu → handoff → AI), welcome menu rendering |
 | `bot/prompt.ts` | System prompt = global safety rules + client prompt + knowledge base |
-| `bot/ai.ts` | Gemini call (temperature 0.4, 800 tokens, 20 s timeout, last 10 messages) |
+| `bot/ai.ts` | AI request shape, providers and default models, history clean-up, WhatsApp formatting |
+| `bot/providers/*` | One adapter per provider: Gemini and Claude through their official SDKs, OpenAI, Grok and others through `/chat/completions`. 20 s timeout, last 10 messages |
 | `bot/processor.ts` | Queues, rate limits, pause/takeover, handoff, sending, storing |
 | `evolution/client.ts` | Evolution API calls with retries (sendText, sendPresence, connectionState, webhook/set) |
 | `lib/crypto.ts` | AES-256-GCM for stored secrets |
 | `auth/*` | Passwords (argon2id), sessions (httpOnly cookie, only a hash in the DB), role checks |
 | `routes/auth.ts` | Login (rate limited), logout, current user |
-| `routes/clients.ts` | Clients, Test connection, Set webhook, bot settings, test chat |
+| `routes/clients.ts` | Clients (incl. AI settings), Test connection, Test AI, Set webhook, bot settings, test chat |
 | `routes/inbox.ts` | Inbox: chat list with filters and search, messages, manual reply, pause / resume, tags, notes |
 | `routes/events.ts` | Live updates for the dashboard (Server-Sent Events) |
 | `routes/contacts.ts` | Contacts table and CSV export |
@@ -111,7 +113,7 @@ pnpm simulate -- --list           # list scenarios
 pnpm simulate -- --only ai --text "Appointment kaise book karein?"
 ```
 
-Without `GEMINI_API_KEY` AI questions get the fallback reply (that is also a scenario worth testing).
+A client without an AI key gets the fallback reply for AI questions (that is also a scenario worth testing).
 
 ### Tests
 
@@ -136,8 +138,23 @@ Users are created from the command line only (`pnpm create-admin`, or the Docker
 
 1. **Clients → New client**: name, slug (goes into the webhook URL, cannot change later), Evolution URL (`https://evo.avptechsolution.com`, without `/manager`), instance name exactly as in the Evolution manager, API key, optional admin WhatsApp number for handoff alerts. Tick **Healthcare client** for medical businesses.
 2. **Test connection** must show `state: open`. `close` / `connecting` = scan the QR code in the Evolution manager first.
-3. **Bot settings**: welcome menu, menu items, keywords, replies, AI instructions, knowledge base. Try it in **Test chat** (it uses the unsaved text, nothing goes to WhatsApp), then **Save changes**.
-4. **Set webhook** (asks to confirm): points the instance's webhook to this app with `MESSAGES_UPSERT` only. This replaces the instance's current webhook (for example n8n). Not available while `EVOLUTION_DRY_RUN=true`.
+3. **AI** section on the same page: provider, model and API key (see "AI providers" below). **Save changes**, then **Test AI**.
+4. **Bot settings**: welcome menu, menu items, keywords, replies, AI instructions, knowledge base. Try it in **Test chat** (it uses the unsaved text, nothing goes to WhatsApp), then **Save changes**.
+5. **Set webhook** (asks to confirm): points the instance's webhook to this app with `MESSAGES_UPSERT` only. This replaces the instance's current webhook (for example n8n). Not available while `EVOLUTION_DRY_RUN=true`.
+
+### AI providers
+
+Every client answers free questions with its own provider and key, set by a superadmin in **Clients → the client → AI**. The key is stored encrypted (like the Evolution key) and never shown again; leave the field blank to keep it. **Test AI** sends one tiny request with the saved settings and shows the answer or the provider's error.
+
+| Provider | Default model | Notes |
+| --- | --- | --- |
+| Google Gemini | `gemini-3.8-flash` | Key from Google AI Studio |
+| OpenAI | `gpt-6-luna` | Reasoning models (GPT-5 and later, o-series) get low reasoning effort and no temperature |
+| Anthropic (Claude) | `claude-haiku-5-5` | Official SDK, low effort, no temperature |
+| xAI (Grok) | `grok-4.20-0309-non-reasoning` | `https://api.x.ai/v1` |
+| Other (OpenAI-compatible) | type it | Needs a **Base URL**: OpenRouter `https://openrouter.ai/api/v1`, DeepSeek `https://api.deepseek.com/v1`, Groq `https://api.groq.com/openai/v1`, a local Ollama `http://host:11434/v1`… |
+
+Any model the provider offers works: type its exact name. Model names change often; if **Test AI** says the model was not found, check the provider's model list. Switching provider needs that provider's key. Without a key the bot still works (menu, handoff) and AI questions get the fallback reply; the dashboard shows a yellow banner until a key is added.
 
 ### Inbox
 
@@ -182,14 +199,13 @@ The VPS runs Coolify. Its Traefik (`coolify-proxy`) owns ports 80/443 and gets t
 4. **Environment Variables** (marked required):
    - `POSTGRES_PASSWORD`: `openssl rand -hex 24` (letters and digits only). Used only when the database is first created; changing it later breaks the connection.
    - `APP_ENCRYPTION_KEY`: `openssl rand -base64 32`. **Never change it**, and keep a copy in your password manager: a backup restored on another server needs the same key to read the stored Evolution API keys.
-   - `GEMINI_API_KEY`: the Google AI Studio key.
    - Leave `EVOLUTION_DRY_RUN=true` until the webhook switch (milestone 5): until then nothing can be sent to WhatsApp.
 5. **Deploy**. The first build takes about 5 minutes. The app log then shows `applying database migrations`, `seeding` and `server listening`.
 6. First login: the application's **Terminal** in Coolify, container `app`, or over SSH:
    ```sh
    docker exec -it $(docker ps -q -f label=avp.whatsapp-bot.role=app) node dist/scripts/create-admin.js
    ```
-7. Open https://bot.avptechsolution.com, log in, **Clients → Humara Doctor → Edit**: add the Evolution API key, then **Test connection**.
+7. Open https://bot.avptechsolution.com, log in, **Clients → Humara Doctor**: add the Evolution API key, then **Test connection**. In the **AI** section pick the provider, paste its API key, **Save changes**, then **Test AI**.
 
 **Updates**: push to `main`, then **Redeploy** in Coolify. Database migrations run on every start.
 
@@ -244,7 +260,6 @@ docker start $APP
 | `DATABASE_URL` | yes | | PostgreSQL URL (Docker compose sets it for the app container) |
 | `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | yes (Docker) | `bot` / – / `whatsapp_bot` | Database container. Password: letters and digits only |
 | `APP_ENCRYPTION_KEY` | yes | | `openssl rand -base64 32`. Encrypts Evolution keys and webhook secrets. Never change it once clients exist |
-| `GEMINI_API_KEY` | for AI | | Google AI Studio key |
 | `PUBLIC_BASE_URL` | yes | `http://localhost:3000` | Used to build webhook URLs |
 | `EVOLUTION_DRY_RUN` | no | `false` (Coolify file: `true`) | `true` = log instead of sending |
 | `LOG_LEVEL` | no | `info` | `debug` shows message previews |
@@ -253,7 +268,7 @@ docker start $APP
 | `CONTACT_REPLY_GAP_MS` | no | `3000` | Minimum gap between replies to one contact |
 | `INSTANCE_RATE_LIMIT_PER_MINUTE` | no | `30` | Max messages per minute per Evolution instance |
 | `TYPING_DELAY_MS` | no | `1500` | "typing…" before each reply |
-| `AI_TIMEOUT_MS` / `AI_HISTORY_LIMIT` | no | `20000` / `10` | Gemini timeout and history length |
+| `AI_TIMEOUT_MS` / `AI_HISTORY_LIMIT` | no | `20000` / `10` | AI timeout and history length (the AI provider, model and key are set per client in the dashboard) |
 | `APP_TIMEZONE` | no | `Asia/Kolkata` | Time zone for stats days and CSV dates (IANA name) |
 
 ## Useful scripts
@@ -272,7 +287,7 @@ docker start $APP
 | Error `404 … must not end with /manager` (`Cannot POST /manager/...`) | Evolution URL is the manager UI. Use `https://evo.avptechsolution.com` |
 | No replies at all | Webhook not set on the instance, or `MESSAGES_UPSERT` not in its events, or wrong secret in the URL (app log shows `webhook rejected`) |
 | Replies are `[dry-run]` in the log | `EVOLUTION_DRY_RUN=true` |
-| Every AI answer is the fallback | `GEMINI_API_KEY` missing / wrong, or the model name is retired: check the `AI error` log line |
+| Every AI answer is the fallback | No AI key saved for that client (yellow banner), a wrong key, no credit, or a retired model name. **Clients → the client → AI → Test AI** shows the provider's error; the `AI error` log line and the message in the inbox show it too |
 | `Evolution API key is not set for this client` | Add the key: **Clients → Edit → API key** |
 | Login says "Too many attempts" | 10 wrong tries in 15 minutes for that email. Wait 15 minutes |
 | Forgot a password | Run `create-admin` again with the same email |
@@ -290,10 +305,10 @@ docker start $APP
 
 ## Kaise chalayein (Hinglish)
 
-1. `pnpm install` chalaiye, phir `.env.example` ko `.env` me copy karke password, `APP_ENCRYPTION_KEY` aur (AI ke liye) `GEMINI_API_KEY` bhariye.
+1. `pnpm install` chalaiye, phir `.env.example` ko `.env` me copy karke password aur `APP_ENCRYPTION_KEY` bhariye.
 2. `docker compose up -d --build` — database, migrations aur Humara Doctor ka seed apne aap ho jayega.
 3. Pehla login banaiye: `docker compose exec app node dist/scripts/create-admin.js` (password wahi poochega, chat ya command me mat likhiye). Phir http://localhost:3000 kholiye.
-4. **Clients** me client ki Evolution API key daaliye, **Test connection** dabaiye (`open` aana chahiye). **Bot settings** me menu, replies aur knowledge base badaliye, **Test chat** me check karke **Save changes** dabaiye.
+4. **Clients** me client ki Evolution API key daaliye, **Test connection** dabaiye (`open` aana chahiye). Usi page ke **AI** section me provider chuniye (Gemini, OpenAI, Claude, Grok ya koi OpenAI-compatible), model aur API key daaliye, **Save changes** ke baad **Test AI** dabaiye. Key encrypted save hoti hai; key na ho to AI wale sawalon par fallback reply jata hai. **Bot settings** me menu, replies aur knowledge base badaliye, **Test chat** me check karke **Save changes** dabaiye.
 5. Local test ke liye `.env` me `EVOLUTION_DRY_RUN=true` rakhiye, phir `pnpm simulate` — har scenario ka result (menu, AI, handoff, fromMe pause, duplicate…) dikhega, WhatsApp pe kuch nahi jayega.
 6. **Inbox** me saari chats live dikhti hain. *Needs human* filter me woh customers hain jinhone insaan se baat karni chahi. Reply likhiye to WhatsApp pe client ke number se jayega aur bot us chat me 30 minute chup rahega. **Pause bot / Resume bot**, tags aur notes bhi wahin hain.
 7. **Contacts** me sab customers ki list aur **Export CSV**; **Stats** me 7 / 30 / 90 din ke numbers aur chart.
@@ -303,7 +318,7 @@ docker start $APP
 **Server par (Coolify)**
 
 10. Coolify me **+ New → Public Repository** → yeh GitHub repo, branch `main`, Build Pack `Docker Compose`, file `/docker-compose.coolify.yml`. `app` service ka domain `https://bot.avptechsolution.com:3000` rakhiye.
-11. Environment Variables me `POSTGRES_PASSWORD`, `APP_ENCRYPTION_KEY` aur `GEMINI_API_KEY` khud bhariye (commands upar "First deploy" me hain). `APP_ENCRYPTION_KEY` ki copy password manager me rakhiye aur use kabhi mat badaliye. `EVOLUTION_DRY_RUN=true` hi rehne dijiye jab tak webhook n8n se is app par nahi aata. Phir **Deploy**.
+11. Environment Variables me sirf `POSTGRES_PASSWORD` aur `APP_ENCRYPTION_KEY` khud bhariye (AI ki key dashboard me jaati hai, step 4) (commands upar "First deploy" me hain). `APP_ENCRYPTION_KEY` ki copy password manager me rakhiye aur use kabhi mat badaliye. `EVOLUTION_DRY_RUN=true` hi rehne dijiye jab tak webhook n8n se is app par nahi aata. Phir **Deploy**.
 12. Pehla login: Coolify ka **Terminal** (container `app`) → `node dist/scripts/create-admin.js`. Update ke liye GitHub par push karke Coolify me **Redeploy** dabaiye.
 13. Backup roz raat 2:30 baje (IST) `/var/backups/avp-whatsapp-bot/` me banta hai, 7 din tak rakha jata hai. Abhi turant backup: `/opt/avp-whatsapp-bot/backup.sh`.
 14. Backup sahi hai ya nahi, live data chhede bina: `/opt/avp-whatsapp-bot/restore.sh --check <file>`. Asli restore: `/opt/avp-whatsapp-bot/restore.sh <file>` — `restore` type karna padega, pehle abhi ka backup apne aap banta hai.

@@ -17,6 +17,15 @@ enum Role {
   agent
 }
 
+enum AiProvider {
+  gemini
+  openai
+  anthropic
+  xai
+  /// Any OpenAI-compatible API (OpenRouter, DeepSeek, Groq, Mistral, Ollama...): needs aiBaseUrl
+  custom
+}
+
 enum Direction {
   in
   out
@@ -50,7 +59,12 @@ model Client {
   webhookSecretEnc   String
   /// Admin WhatsApp number for handoff alerts (digits only, with country code)
   adminPhone         String?
-  geminiModel        String   @default("gemini-2.5-flash")
+  aiProvider         AiProvider @default(gemini)
+  aiModel            String   @default("gemini-3.8-flash")
+  /// AES-256-GCM encrypted AI provider API key. Null = AI questions get the fallback reply.
+  aiApiKeyEnc        String?
+  /// Only for aiProvider "custom": base URL of the OpenAI-compatible API, e.g. https://openrouter.ai/api/v1
+  aiBaseUrl          String?
   /// Adds the healthcare safety rules (no diagnosis / medicines, emergencies -> 108 / 112)
   isHealthcare       Boolean  @default(false)
   botEnabled         Boolean  @default(true)

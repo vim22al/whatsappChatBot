@@ -1,10 +1,18 @@
 import type { Logger } from 'pino';
-import type { AiReplier, ChatTurn } from './ai.js';
+import type { SecretBox } from '../lib/crypto.js';
+import { AI_PROVIDER_INFO, type AiProvider, type AiReplier, type AiRequest, type ChatTurn } from './ai.js';
 import { DEFAULT_FALLBACK_REPLY } from './defaults.js';
 import { buildSystemPrompt, type PromptClient } from './prompt.js';
 
-export interface AiClient extends PromptClient {
-  geminiModel: string;
+/** The client's stored AI settings (the key still encrypted). */
+export interface AiSettings {
+  aiProvider: AiProvider;
+  aiModel: string;
+  aiApiKeyEnc: string | null;
+  aiBaseUrl: string | null;
+}
+
+export interface AiClient extends PromptClient, AiSettings {
   fallbackReply: string;
 }
 
@@ -16,31 +24,49 @@ export interface AiReplyResult {
   ms: number;
 }
 
+/** Request for the client's provider; throws when no key is saved. */
+export function aiRequestFor(
+  client: AiSettings,
+  secrets: SecretBox,
+  prompt: Pick<AiRequest, 'systemPrompt' | 'history'>,
+): AiRequest {
+  if (!client.aiApiKeyEnc) {
+    throw new Error(`No API key saved for ${AI_PROVIDER_INFO[client.aiProvider].label}. Add it in Clients, AI section.`);
+  }
+  return {
+    provider: client.aiProvider,
+    model: client.aiModel,
+    apiKey: secrets.decrypt(client.aiApiKeyEnc),
+    baseUrl: client.aiBaseUrl,
+    ...prompt,
+  };
+}
+
 /**
- * Gemini answer for the last customer turn. On any error the client's fallback text is returned
- * (source "system", kind "ai_fallback") together with the error. Shared by WhatsApp and the test chat.
+ * AI answer for the last customer turn, from the client's own provider and key. On any error
+ * the client's fallback text is returned (source "system", kind "ai_fallback") together with
+ * the error. Shared by WhatsApp and the test chat.
  */
 export async function generateAiReply(
   ai: AiReplier,
+  secrets: SecretBox,
   client: AiClient,
   customerName: string | null,
   history: ChatTurn[],
   log: Logger,
 ): Promise<AiReplyResult> {
   const started = Date.now();
+  const meta = { provider: client.aiProvider, model: client.aiModel };
   try {
-    const text = await ai.generate({
-      model: client.geminiModel,
-      systemPrompt: buildSystemPrompt(client, customerName),
-      history,
-    });
+    const req = aiRequestFor(client, secrets, { systemPrompt: buildSystemPrompt(client, customerName), history });
+    const text = await ai.generate(req);
     const ms = Date.now() - started;
-    log.info({ model: client.geminiModel, ms, chars: text.length }, 'AI reply generated');
+    log.info({ ...meta, ms, chars: text.length }, 'AI reply generated');
     return { text, source: 'ai', kind: 'ai', error: null, ms };
   } catch (err) {
     const ms = Date.now() - started;
     const message = (err as Error).message ?? String(err);
-    log.error({ model: client.geminiModel, ms, err: message }, 'AI error, sending fallback');
+    log.error({ ...meta, ms, err: message }, 'AI error, sending fallback');
     return {
       text: client.fallbackReply || DEFAULT_FALLBACK_REPLY,
       source: 'system',

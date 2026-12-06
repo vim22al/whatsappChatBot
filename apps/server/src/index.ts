@@ -15,7 +15,6 @@ async function main(): Promise<void> {
   const app = await buildApp(ctx, { webDir: findWebDir() });
 
   if (config.EVOLUTION_DRY_RUN) log.warn('EVOLUTION_DRY_RUN is on: replies are logged, not sent to WhatsApp');
-  if (!config.GEMINI_API_KEY) log.warn('GEMINI_API_KEY is not set: AI questions will get the fallback reply');
 
   await app.listen({ host: config.HOST, port: config.PORT });
 

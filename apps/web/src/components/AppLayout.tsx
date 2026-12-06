@@ -120,7 +120,7 @@ function AppBanners({ me, compact }: { me: Me; compact?: boolean }) {
   if (compact) {
     const notes = [
       me.app.dryRun && 'Dry-run mode: nothing is sent to WhatsApp',
-      !me.app.geminiConfigured && 'Gemini not configured: AI questions get the fallback reply',
+      me.app.aiMissing.length > 0 && `AI not set up for ${me.app.aiMissing.join(', ')}: questions get the fallback reply`,
     ].filter(Boolean);
     if (notes.length === 0) return null;
     return (
@@ -139,12 +139,14 @@ function AppBanners({ me, compact }: { me: Me; compact?: boolean }) {
           </AlertDescription>
         </Alert>
       )}
-      {!me.app.geminiConfigured && (
+      {me.app.aiMissing.length > 0 && (
         <Alert className="mb-4 border-warning/50 bg-warning/10">
           <AlertDescription className="text-foreground">
             <span>
-              <strong>Gemini is not configured.</strong> Questions get the fallback reply until GEMINI_API_KEY is set in
-              the server .env.
+              <strong>AI is not set up for {me.app.aiMissing.join(', ')}.</strong> Questions get the fallback reply until
+              {me.user.role === 'superadmin'
+                ? ' a provider and API key are added (Clients, then the client, AI section).'
+                : ' your administrator adds an AI provider and key.'}
             </span>
           </AlertDescription>
         </Alert>

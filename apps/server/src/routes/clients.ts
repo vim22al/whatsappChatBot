@@ -1,6 +1,8 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { HttpError, requireClientAccess, requireRole, requireUser } from '../auth/guard.js';
+import { AI_PROVIDER_INFO, type AiProvider } from '../bot/ai.js';
+import { aiRequestFor } from '../bot/ai-reply.js';
 import { DEFAULT_GREETING_KEYWORDS, DEFAULT_HANDOFF_KEYWORDS } from '../bot/defaults.js';
 import { sortMenuItems } from '../bot/engine.js';
 import { runTestChat } from '../bot/test-chat.js';
@@ -29,7 +31,10 @@ export async function clientRoutes(app: FastifyInstance, ctx: AppContext): Promi
     instanceName: c.instanceName,
     hasApiKey: c.evolutionApiKeyEnc !== null,
     adminPhone: c.adminPhone,
-    geminiModel: c.geminiModel,
+    aiProvider: c.aiProvider,
+    aiModel: c.aiModel,
+    aiBaseUrl: c.aiBaseUrl,
+    hasAiKey: c.aiApiKeyEnc !== null,
     isHealthcare: c.isHealthcare,
     botEnabled: c.botEnabled,
     webhookUrl: webhookUrl(c),
@@ -40,7 +45,9 @@ export async function clientRoutes(app: FastifyInstance, ctx: AppContext): Promi
   const toBotDto = (c: Client & { menuItems: MenuItem[] }) => ({
     clientId: c.id,
     name: c.name,
-    geminiModel: c.geminiModel,
+    aiProvider: c.aiProvider,
+    aiModel: c.aiModel,
+    hasAiKey: c.aiApiKeyEnc !== null,
     isHealthcare: c.isHealthcare,
     settings: {
       botEnabled: c.botEnabled,
@@ -65,6 +72,37 @@ export async function clientRoutes(app: FastifyInstance, ctx: AppContext): Promi
   function connOf(c: Client): EvolutionConn {
     if (!c.evolutionApiKeyEnc) throw new HttpError(400, 'Add the Evolution API key first');
     return { baseUrl: c.evolutionUrl, instance: c.instanceName, apiKey: ctx.secrets.decrypt(c.evolutionApiKeyEnc) };
+  }
+
+  const fieldError = (path: string, message: string) => new HttpError(400, `${path}: ${message}`, [{ path, message }]);
+
+  /**
+   * AI settings to store. current = the saved client (null when creating). Rules: an empty model
+   * means the provider's default; "custom" needs a base URL; switching provider needs that
+   * provider's key (the saved key belongs to the old one).
+   */
+  function aiData(
+    body: { aiProvider?: AiProvider; aiModel?: string; aiApiKey?: string; aiBaseUrl?: string | null },
+    current: Client | null,
+  ) {
+    const provider = body.aiProvider ?? current?.aiProvider ?? 'gemini';
+    const info = AI_PROVIDER_INFO[provider];
+    const providerChanged = current !== null && provider !== current.aiProvider;
+    const model = (body.aiModel ?? (providerChanged ? '' : (current?.aiModel ?? ''))) || info.defaultModel;
+    if (!model) throw fieldError('aiModel', 'Enter the model name, exactly as the provider names it');
+    const baseUrl = provider === 'custom' ? (body.aiBaseUrl !== undefined ? body.aiBaseUrl : (current?.aiBaseUrl ?? null)) : null;
+    if (provider === 'custom' && !baseUrl) {
+      throw fieldError('aiBaseUrl', 'Enter the base URL of the OpenAI-compatible API, e.g. https://openrouter.ai/api/v1');
+    }
+    if (providerChanged && current.aiApiKeyEnc && !body.aiApiKey) {
+      throw fieldError('aiApiKey', `Enter the ${info.label} API key. The saved key is for ${AI_PROVIDER_INFO[current.aiProvider].label}.`);
+    }
+    return {
+      aiProvider: provider,
+      aiModel: model,
+      aiBaseUrl: baseUrl,
+      ...(body.aiApiKey ? { aiApiKeyEnc: ctx.secrets.encrypt(body.aiApiKey) } : {}),
+    };
   }
 
   // ---------- Clients (superadmin) ----------
@@ -100,7 +138,7 @@ export async function clientRoutes(app: FastifyInstance, ctx: AppContext): Promi
           evolutionApiKeyEnc: body.apiKey ? ctx.secrets.encrypt(body.apiKey) : null,
           webhookSecretEnc: ctx.secrets.encrypt(generateWebhookSecret()),
           adminPhone: body.adminPhone ?? null,
-          geminiModel: body.geminiModel,
+          ...aiData(body, null),
           isHealthcare: body.isHealthcare,
           botEnabled: body.botEnabled,
           isActive: body.isActive,
@@ -121,16 +159,23 @@ export async function clientRoutes(app: FastifyInstance, ctx: AppContext): Promi
     const user = requireRole(req, 'superadmin');
     const { id } = parseBody(IdParams, req.params);
     const body = parseBody(ClientUpdateSchema, req.body);
-    await loadClient(id);
-    const { apiKey, ...fields } = body;
+    const current = await loadClient(id);
+    const { apiKey, aiProvider, aiModel, aiApiKey, aiBaseUrl, ...fields } = body;
+    const ai = { aiProvider, aiModel, aiApiKey, aiBaseUrl };
+    const touchesAi = Object.values(ai).some((v) => v !== undefined);
     const client = await ctx.db.client.update({
       where: { id },
-      data: { ...fields, ...(apiKey ? { evolutionApiKeyEnc: ctx.secrets.encrypt(apiKey) } : {}) },
+      data: {
+        ...fields,
+        ...(apiKey ? { evolutionApiKeyEnc: ctx.secrets.encrypt(apiKey) } : {}),
+        ...(touchesAi ? aiData(ai, current) : {}),
+      },
     });
     await audit(ctx.db, ctx.log, user.id, 'client.update', {
       clientId: id,
-      fields: Object.keys(fields),
+      fields: [...Object.keys(fields), ...(touchesAi ? ['aiProvider', 'aiModel', 'aiBaseUrl'] : [])],
       apiKeyChanged: Boolean(apiKey),
+      aiKeyChanged: Boolean(aiApiKey),
     });
     return { client: toDto(client) };
   });
@@ -149,6 +194,32 @@ export async function clientRoutes(app: FastifyInstance, ctx: AppContext): Promi
       const status = err instanceof EvolutionError ? err.status : null;
       await audit(ctx.db, ctx.log, user.id, 'client.test_connection', { clientId: id, error: (err as Error).message.slice(0, 200) });
       return { ok: false, status, error: (err as Error).message };
+    }
+  });
+
+  /** One tiny request to the client's AI provider with the stored settings. */
+  app.post('/api/clients/:id/test-ai', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req) => {
+    const user = requireRole(req, 'superadmin');
+    const { id } = parseBody(IdParams, req.params);
+    const client = await loadClient(id);
+    if (!client.aiApiKeyEnc) throw new HttpError(400, 'Add the AI API key first');
+    const meta = { clientId: id, provider: client.aiProvider, model: client.aiModel };
+    const started = Date.now();
+    try {
+      const reply = await ctx.ai.generate(
+        aiRequestFor(client, ctx.secrets, {
+          systemPrompt: 'This is a connection test. Reply with the single word OK.',
+          history: [{ role: 'user', text: 'Connection test' }],
+        }),
+      );
+      const ms = Date.now() - started;
+      await audit(ctx.db, ctx.log, user.id, 'client.test_ai', { ...meta, ok: true, ms });
+      return { ok: true, ms, reply: reply.slice(0, 200) };
+    } catch (err) {
+      const ms = Date.now() - started;
+      const error = ((err as Error).message ?? String(err)).slice(0, 500);
+      await audit(ctx.db, ctx.log, user.id, 'client.test_ai', { ...meta, ok: false, error: error.slice(0, 200) });
+      return { ok: false, ms, error };
     }
   });
 
@@ -221,7 +292,12 @@ export async function clientRoutes(app: FastifyInstance, ctx: AppContext): Promi
     const body = parseBody(TestChatSchema, req.body);
     const client = await loadClient(id);
     return runTestChat(
-      { ai: ctx.ai, log: ctx.log.child({ mod: 'test-chat', client: client.slug }), aiHistoryLimit: ctx.config.AI_HISTORY_LIMIT },
+      {
+        ai: ctx.ai,
+        secrets: ctx.secrets,
+        log: ctx.log.child({ mod: 'test-chat', client: client.slug }),
+        aiHistoryLimit: ctx.config.AI_HISTORY_LIMIT,
+      },
       client,
       body,
     );

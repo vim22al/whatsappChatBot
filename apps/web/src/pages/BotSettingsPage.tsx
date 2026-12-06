@@ -14,6 +14,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { api, ApiError } from '@/lib/api';
+import { aiProviderLabel } from '@/lib/ai-providers';
 import { useSession } from '@/lib/auth';
 import { usePageTitle, useUnsavedChangesWarning } from '@/lib/hooks';
 import type { BotDto, BotSettings } from '@/lib/types';
@@ -129,7 +130,7 @@ function BotSettingsForm({ bot, onSaved }: { bot: BotDto; onSaved: (bot: BotDto)
         title="Bot settings"
         description={
           <>
-            {bot.name} · <span className="font-mono">{bot.geminiModel}</span>
+            {bot.name} · {aiProviderLabel(bot.aiProvider)} <span className="font-mono">{bot.aiModel}</span>
             {bot.isHealthcare && ' · healthcare safety rules on'}
           </>
         }

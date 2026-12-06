@@ -7,6 +7,7 @@ import {
   EyeOffIcon,
   Loader2Icon,
   PlugZapIcon,
+  SparklesIcon,
   WebhookIcon,
   XCircleIcon,
 } from 'lucide-react';
@@ -32,9 +33,11 @@ import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { api, ApiError, errorMessage } from '@/lib/api';
-import { useSession } from '@/lib/auth';
+import { AI_PROVIDER_ORDER, AI_PROVIDERS, type AiProvider } from '@/lib/ai-providers';
+import { ME_KEY, useSession } from '@/lib/auth';
 import { copyText, usePageTitle, useUnsavedChangesWarning } from '@/lib/hooks';
-import type { ClientDto, ClientInput, ConnectionResult, SetWebhookResult } from '@/lib/types';
+import type { AiTestResult, ClientDto, ClientInput, ConnectionResult, SetWebhookResult } from '@/lib/types';
+import { cn } from '@/lib/utils';
 import { CLIENTS_KEY } from './ClientsPage';
 
 const DEFAULT_EVOLUTION_URL = 'https://evo.avptechsolution.com';
@@ -46,7 +49,10 @@ const EMPTY: ClientInput = {
   instanceName: '',
   apiKey: '',
   adminPhone: '',
-  geminiModel: 'gemini-2.5-flash',
+  aiProvider: 'gemini',
+  aiModel: AI_PROVIDERS.gemini.defaultModel,
+  aiApiKey: '',
+  aiBaseUrl: '',
   isHealthcare: false,
   botEnabled: true,
   isActive: true,
@@ -60,12 +66,20 @@ function fromDto(c: ClientDto): ClientInput {
     instanceName: c.instanceName,
     apiKey: '',
     adminPhone: c.adminPhone ?? '',
-    geminiModel: c.geminiModel,
+    aiProvider: c.aiProvider,
+    aiModel: c.aiModel,
+    aiApiKey: '',
+    aiBaseUrl: c.aiBaseUrl ?? '',
     isHealthcare: c.isHealthcare,
     botEnabled: c.botEnabled,
     isActive: c.isActive,
   };
 }
+
+const selectClass = cn(
+  'h-9 w-full min-w-0 rounded-md border border-input bg-background px-3 py-1 text-base text-foreground shadow-xs outline-none md:text-sm',
+  'focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50',
+);
 
 function slugify(name: string): string {
   return name
@@ -119,6 +133,8 @@ export function ClientFormPage() {
       onSaved={(c) => {
         qc.setQueryData(['client', c.id], c);
         void qc.invalidateQueries({ queryKey: CLIENTS_KEY });
+        // The "AI not set up" banner
+        void qc.invalidateQueries({ queryKey: ME_KEY });
       }}
     />
   );
@@ -129,6 +145,8 @@ function ClientForm({ saved, onSaved }: { saved: ClientDto | null; onSaved: (c: 
   const initial = useMemo(() => (saved ? fromDto(saved) : EMPTY), [saved]);
   const [form, setForm] = useState<ClientInput>(initial);
   const [slugTouched, setSlugTouched] = useState(false);
+  // Switching provider swaps the model too, unless the admin typed one
+  const [modelTouched, setModelTouched] = useState(false);
   const [error, setError] = useState<ApiError | Error | null>(null);
 
   const dirty = JSON.stringify(form) !== JSON.stringify(initial);
@@ -138,6 +156,10 @@ function ClientForm({ saved, onSaved }: { saved: ClientDto | null; onSaved: (c: 
     setForm((f) => {
       const next = { ...f, [key]: value };
       if (key === 'name' && !saved && !slugTouched) next.slug = slugify(String(value));
+      if (key === 'aiProvider' && !modelTouched) {
+        const p = value as AiProvider;
+        next.aiModel = saved && saved.aiProvider === p ? saved.aiModel : AI_PROVIDERS[p].defaultModel;
+      }
       return next;
     });
   }
@@ -146,6 +168,7 @@ function ClientForm({ saved, onSaved }: { saved: ClientDto | null; onSaved: (c: 
     mutationFn: async () => {
       const body: Record<string, unknown> = { ...form };
       if (!form.apiKey) delete body.apiKey;
+      if (!form.aiApiKey) delete body.aiApiKey;
       if (saved) {
         delete body.slug;
         return (await api<{ client: ClientDto }>(`/api/clients/${saved.id}`, { method: 'PATCH', body })).client;
@@ -166,6 +189,15 @@ function ClientForm({ saved, onSaved }: { saved: ClientDto | null; onSaved: (c: 
   });
 
   const fieldError = (path: string) => (error instanceof ApiError ? error.field(path) : undefined);
+
+  const provider = AI_PROVIDERS[form.aiProvider];
+  const aiKeySaved = !!saved?.hasAiKey && saved.aiProvider === form.aiProvider;
+  const aiKeyDescription =
+    saved?.hasAiKey && saved.aiProvider !== form.aiProvider
+      ? `Enter the ${provider.label} key. The saved key is for ${AI_PROVIDERS[saved.aiProvider].label}.`
+      : aiKeySaved
+        ? 'A key is saved. Leave blank to keep it.'
+        : `${provider.keyHint} Stored encrypted. Without a key, questions get the fallback reply.`;
 
   return (
     <>
@@ -290,22 +322,91 @@ function ClientForm({ saved, onSaved }: { saved: ClientDto | null; onSaved: (c: 
 
           <Card>
             <CardHeader>
+              <CardTitle>AI</CardTitle>
+              <CardDescription>Answers free questions. Each client uses its own provider and API key.</CardDescription>
+            </CardHeader>
+            <CardContent className="grid gap-4 sm:grid-cols-2">
+              <Field id="aiProvider" label="Provider" error={fieldError('aiProvider')}>
+                <select
+                  id="aiProvider"
+                  className={selectClass}
+                  value={form.aiProvider}
+                  onChange={(e) => set('aiProvider', e.target.value as AiProvider)}
+                >
+                  {AI_PROVIDER_ORDER.map((p) => (
+                    <option key={p} value={p}>
+                      {AI_PROVIDERS[p].label}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field
+                id="aiModel"
+                label="Model"
+                error={fieldError('aiModel')}
+                description={
+                  provider.defaultModel ? `Default: ${provider.defaultModel}` : 'Exactly as the service names it, e.g. deepseek-chat'
+                }
+              >
+                <Input
+                  id="aiModel"
+                  className="font-mono"
+                  list="aiModel-options"
+                  autoComplete="off"
+                  value={form.aiModel}
+                  onChange={(e) => {
+                    setModelTouched(true);
+                    set('aiModel', e.target.value);
+                  }}
+                />
+                <datalist id="aiModel-options">
+                  {provider.models.map((m) => (
+                    <option key={m} value={m} />
+                  ))}
+                </datalist>
+              </Field>
+              {form.aiProvider === 'custom' && (
+                <Field
+                  id="aiBaseUrl"
+                  label="Base URL"
+                  error={fieldError('aiBaseUrl')}
+                  description="The part before /chat/completions, e.g. https://openrouter.ai/api/v1 or https://api.deepseek.com/v1"
+                  className="sm:col-span-2"
+                >
+                  <Input
+                    id="aiBaseUrl"
+                    inputMode="url"
+                    autoComplete="off"
+                    value={form.aiBaseUrl}
+                    onChange={(e) => set('aiBaseUrl', e.target.value)}
+                  />
+                </Field>
+              )}
+              <Field
+                id="aiApiKey"
+                label="API key"
+                error={fieldError('aiApiKey')}
+                description={aiKeyDescription}
+                className="sm:col-span-2"
+              >
+                <Input
+                  id="aiApiKey"
+                  type="password"
+                  autoComplete="new-password"
+                  placeholder={aiKeySaved ? '••••••••  (saved)' : ''}
+                  value={form.aiApiKey}
+                  onChange={(e) => set('aiApiKey', e.target.value)}
+                />
+              </Field>
+              {saved && <AiTest client={saved} dirty={dirty} />}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
               <CardTitle>Bot</CardTitle>
             </CardHeader>
             <CardContent className="space-y-3">
-              <Field
-                id="geminiModel"
-                label="Gemini model"
-                error={fieldError('geminiModel')}
-                description="Default: gemini-2.5-flash"
-              >
-                <Input
-                  id="geminiModel"
-                  className="font-mono"
-                  value={form.geminiModel}
-                  onChange={(e) => set('geminiModel', e.target.value)}
-                />
-              </Field>
               <SwitchField
                 id="isHealthcare"
                 label="Healthcare client"
@@ -357,6 +458,48 @@ function ClientForm({ saved, onSaved }: { saved: ClientDto | null; onSaved: (c: 
         {saved && <ConnectionCard client={saved} dirty={dirty} />}
       </div>
     </>
+  );
+}
+
+/** One tiny request to the provider with the saved settings. */
+function AiTest({ client, dirty }: { client: ClientDto; dirty: boolean }) {
+  const [result, setResult] = useState<AiTestResult | null>(null);
+  const test = useMutation({
+    mutationFn: () => api<AiTestResult>(`/api/clients/${client.id}/test-ai`, { method: 'POST' }),
+    onMutate: () => setResult(null),
+    onSuccess: setResult,
+    onError: (err) => setResult({ ok: false, ms: 0, error: errorMessage(err) }),
+  });
+  const blocked = dirty ? 'Save your changes first.' : !client.hasAiKey ? 'Add the API key first.' : null;
+
+  return (
+    <div className="space-y-2 sm:col-span-2">
+      <div className="flex flex-wrap items-center gap-3">
+        <Button type="button" variant="outline" onClick={() => test.mutate()} disabled={test.isPending || blocked !== null}>
+          {test.isPending ? <Loader2Icon className="animate-spin" /> : <SparklesIcon />}
+          Test AI
+        </Button>
+        {blocked && <span className="text-xs text-muted-foreground">{blocked}</span>}
+      </div>
+      {result &&
+        (result.ok ? (
+          <div className="flex gap-2 rounded-md border border-success/40 bg-success/10 p-3 text-sm">
+            <CheckCircle2Icon className="mt-0.5 size-4 shrink-0 text-success" />
+            <div className="min-w-0 break-words">
+              <div className="font-medium">AI answered in {(result.ms / 1000).toFixed(1)} s</div>
+              <div className="text-muted-foreground">“{result.reply}”</div>
+            </div>
+          </div>
+        ) : (
+          <div className="flex gap-2 rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm">
+            <XCircleIcon className="mt-0.5 size-4 shrink-0 text-destructive" />
+            <div className="min-w-0 break-words">
+              <div className="font-medium text-destructive">AI test failed</div>
+              <div className="text-muted-foreground">{result.error}</div>
+            </div>
+          </div>
+        ))}
+    </div>
   );
 }
 

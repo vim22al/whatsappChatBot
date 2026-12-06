@@ -267,7 +267,7 @@ export class BotProcessor {
     const turns: ChatTurn[] = history
       .filter((m) => m.text && !(m.direction === 'out' && m.status === 'failed'))
       .map((m) => ({ role: m.direction === 'in' ? 'user' : 'model', text: m.text! }));
-    return generateAiReply(this.deps.ai, client, contact.name, turns, log);
+    return generateAiReply(this.deps.ai, this.deps.secrets, client, contact.name, turns, log);
   }
 
   // ---------------------------------------------------------------------------

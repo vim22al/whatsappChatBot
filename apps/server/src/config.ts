@@ -16,7 +16,6 @@ const EnvSchema = z.object({
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
   /** 32 random bytes, base64 encoded: `openssl rand -base64 32` */
   APP_ENCRYPTION_KEY: z.string().min(1, 'APP_ENCRYPTION_KEY is required'),
-  GEMINI_API_KEY: z.string().optional().default(''),
   /** Time zone for stats days and CSV dates (IANA name). */
   APP_TIMEZONE: z
     .string()

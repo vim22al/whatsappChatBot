@@ -1,6 +1,6 @@
 /**
  * Dashboard API + database integration tests on a real PostgreSQL (PGlite).
- * Evolution and Gemini are faked: nothing leaves the machine.
+ * Evolution and the AI providers are faked: nothing leaves the machine.
  */
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -42,7 +42,6 @@ beforeAll(async () => {
     DATABASE_URL: t.url,
     APP_ENCRYPTION_KEY: key,
     PUBLIC_BASE_URL: 'https://bot.example.test/',
-    GEMINI_API_KEY: 'x',
   });
   evo = new FakeEvolution();
   ai = new FakeAi();
@@ -67,6 +66,9 @@ beforeAll(async () => {
       instanceName: hd.instanceName,
       evolutionApiKeyEnc: secrets.encrypt('instance-key-hd'),
       webhookSecretEnc: secrets.encrypt('hd-secret'),
+      aiProvider: 'anthropic',
+      aiModel: 'claude-haiku-5-5',
+      aiApiKeyEnc: secrets.encrypt('ai-key-hd'),
       isHealthcare: true,
       welcomeMenu: hd.welcomeMenu,
       greetingKeywords: hd.greetingKeywords,
@@ -155,7 +157,10 @@ describe('auth', () => {
   it('me, logout, and the session is gone afterwards', async () => {
     const { cookie } = await login('boss@avp.test');
     const me = await app.inject({ method: 'GET', url: '/api/auth/me', headers: { cookie } });
-    expect(me.json()).toMatchObject({ user: { role: 'superadmin' }, app: { dryRun: false, geminiConfigured: true } });
+    // "Other" has no AI key yet: the dashboard warns about it
+    expect(me.json()).toMatchObject({ user: { role: 'superadmin' }, app: { dryRun: false, aiMissing: ['Other'] } });
+    const hdMe = await (await as('hd-admin@avp.test'))('GET', '/api/auth/me');
+    expect(hdMe.json().app.aiMissing).toEqual([]);
     await app.inject({ method: 'POST', url: '/api/auth/logout', headers: { cookie } });
     expect((await app.inject({ method: 'GET', url: '/api/auth/me', headers: { cookie } })).statusCode).toBe(401);
   });
@@ -208,8 +213,11 @@ describe('clients (superadmin)', () => {
     const res = await req('GET', '/api/clients');
     const hd = res.json().clients.find((c: { slug: string }) => c.slug === 'humara-doctor');
     expect(hd).toMatchObject({ hasApiKey: true, webhookUrl: 'https://bot.example.test/webhook/evolution/humara-doctor/hd-secret' });
+    expect(hd).toMatchObject({ aiProvider: 'anthropic', aiModel: 'claude-haiku-5-5', hasAiKey: true });
     expect(res.body).not.toContain('instance-key-hd');
+    expect(res.body).not.toContain('ai-key-hd');
     expect(res.body).not.toContain('evolutionApiKeyEnc');
+    expect(res.body).not.toContain('aiApiKeyEnc');
   });
 
   it('creates a client: encrypted key, random webhook secret, default keywords', async () => {
@@ -224,7 +232,7 @@ describe('clients (superadmin)', () => {
     });
     expect(res.statusCode).toBe(201);
     const c = res.json().client;
-    expect(c).toMatchObject({ slug: 'city-clinic', evolutionUrl: 'https://evo.avptechsolution.com', adminPhone: '919876543210', hasApiKey: true, geminiModel: 'gemini-2.5-flash' });
+    expect(c).toMatchObject({ slug: 'city-clinic', evolutionUrl: 'https://evo.avptechsolution.com', adminPhone: '919876543210', hasApiKey: true, aiProvider: 'gemini', aiModel: 'gemini-3.8-flash', hasAiKey: false });
     expect(c.webhookUrl).toMatch(/^https:\/\/bot\.example\.test\/webhook\/evolution\/city-clinic\/[\w-]{32}$/);
     const row = await t.db.client.findUniqueOrThrow({ where: { id: c.id } });
     expect(row.evolutionApiKeyEnc).not.toContain('city-key-123');
@@ -250,6 +258,62 @@ describe('clients (superadmin)', () => {
     const row = await t.db.client.findUniqueOrThrow({ where: { id: otherId } });
     expect(secrets.decrypt(row.evolutionApiKeyEnc!)).toBe('first-key');
     expect(row).toMatchObject({ name: 'Other Renamed', botEnabled: false });
+  });
+
+  it('AI settings: provider default model, encrypted write-only key, custom needs a base URL', async () => {
+    const req = await as('boss@avp.test');
+    const base = { name: 'AI Co', evolutionUrl: 'https://evo.example.test', instanceName: 'ai' };
+    const created = await req('POST', '/api/clients', { ...base, slug: 'ai-co', aiProvider: 'openai', aiApiKey: 'sk-openai-123' });
+    expect(created.statusCode).toBe(201);
+    expect(created.json().client).toMatchObject({ aiProvider: 'openai', aiModel: 'gpt-6-luna', aiBaseUrl: null, hasAiKey: true });
+    expect(created.body).not.toContain('sk-openai-123');
+    const id = created.json().client.id;
+    const row = await t.db.client.findUniqueOrThrow({ where: { id } });
+    expect(row.aiApiKeyEnc).not.toContain('sk-openai-123');
+    expect(secrets.decrypt(row.aiApiKeyEnc!)).toBe('sk-openai-123');
+
+    // custom without a base URL -> field error
+    const noUrl = await req('POST', '/api/clients', { ...base, slug: 'ai-co-2', aiProvider: 'custom', aiModel: 'deepseek-chat' });
+    expect(noUrl.statusCode).toBe(400);
+    expect(noUrl.json().details).toEqual([{ path: 'aiBaseUrl', message: expect.stringMatching(/base URL/) }]);
+
+    // switching provider needs a key for the new provider (the saved one is for OpenAI)
+    const noKey = await req('PATCH', `/api/clients/${id}`, { aiProvider: 'anthropic' });
+    expect(noKey.statusCode).toBe(400);
+    expect(noKey.json().details[0]).toMatchObject({ path: 'aiApiKey', message: expect.stringMatching(/saved key is for OpenAI/) });
+
+    // custom + base URL (a pasted /chat/completions is trimmed), key replaced, model given
+    const custom = await req('PATCH', `/api/clients/${id}`, {
+      aiProvider: 'custom',
+      aiModel: 'meta-llama/llama-4-maverick:free',
+      aiApiKey: 'or-key-456',
+      aiBaseUrl: 'https://openrouter.ai/api/v1/chat/completions',
+    });
+    expect(custom.statusCode).toBe(200);
+    expect(custom.json().client).toMatchObject({ aiProvider: 'custom', aiModel: 'meta-llama/llama-4-maverick:free', aiBaseUrl: 'https://openrouter.ai/api/v1' });
+    expect(secrets.decrypt((await t.db.client.findUniqueOrThrow({ where: { id } })).aiApiKeyEnc!)).toBe('or-key-456');
+
+    // back to Gemini with an empty model -> the Gemini default; base URL dropped; other fields untouched
+    const gemini = await req('PATCH', `/api/clients/${id}`, { aiProvider: 'gemini', aiModel: '', aiApiKey: 'gm-key' });
+    expect(gemini.json().client).toMatchObject({ aiProvider: 'gemini', aiModel: 'gemini-3.8-flash', aiBaseUrl: null, name: 'AI Co' });
+    // a PATCH without AI fields leaves them alone
+    await req('PATCH', `/api/clients/${id}`, { name: 'AI Co 2' });
+    expect(await t.db.client.findUniqueOrThrow({ where: { id } })).toMatchObject({ aiProvider: 'gemini', aiModel: 'gemini-3.8-flash' });
+  });
+
+  it('test AI sends one small request with the stored provider, model and key', async () => {
+    const req = await as('boss@avp.test');
+    ai.reply = 'OK';
+    const res = await req('POST', `/api/clients/${hdId}/test-ai`);
+    expect(res.json()).toMatchObject({ ok: true, reply: 'OK' });
+    expect(ai.calls.at(-1)).toMatchObject({ provider: 'anthropic', model: 'claude-haiku-5-5', apiKey: 'ai-key-hd' });
+    ai.failWith = new Error('Anthropic 401: the API key is not valid');
+    expect((await req('POST', `/api/clients/${hdId}/test-ai`)).json()).toMatchObject({ ok: false, error: /not valid/ });
+    // no key saved -> 400; client_admin may not test
+    expect((await req('POST', `/api/clients/${otherId}/test-ai`)).statusCode).toBe(400);
+    expect((await (await as('hd-admin@avp.test'))('POST', `/api/clients/${hdId}/test-ai`)).statusCode).toBe(403);
+    const audits = await t.db.auditLog.findMany({ where: { action: 'client.test_ai' } });
+    expect(JSON.stringify(audits)).not.toContain('ai-key-hd');
   });
 
   it('test connection reports the instance state or the Evolution error', async () => {
@@ -338,6 +402,11 @@ describe('test chat (same logic, nothing sent, nothing stored)', () => {
     await chat('what is new?', { knowledgeBase: 'DRAFT KB TEXT' });
     expect(ai.calls.at(-1)!.systemPrompt).toContain('DRAFT KB TEXT');
     expect(await chat('yo', { greetingKeywords: ['yo'] })).toMatchObject({ kind: 'welcome' });
+  });
+
+  it('bot settings show the AI provider and whether a key is saved', async () => {
+    const req = await as('hd-admin@avp.test');
+    expect((await req('GET', `/api/clients/${hdId}/bot`)).json()).toMatchObject({ aiProvider: 'anthropic', aiModel: 'claude-haiku-5-5', hasAiKey: true });
   });
 
   it('AI failure -> fallback with the error shown', async () => {

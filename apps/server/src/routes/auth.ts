@@ -61,12 +61,22 @@ export async function authRoutes(app: FastifyInstance, ctx: AppContext): Promise
     const client = user.clientId
       ? await ctx.db.client.findUnique({ where: { id: user.clientId }, select: { id: true, name: true, slug: true } })
       : null;
+    // Active clients (in this user's scope) whose AI questions get the fallback reply: no key saved
+    const missingWhere =
+      user.role === 'superadmin'
+        ? { isActive: true, aiApiKeyEnc: null }
+        : user.clientId
+          ? { id: user.clientId, isActive: true, aiApiKeyEnc: null }
+          : null;
+    const aiMissing = missingWhere
+      ? (await ctx.db.client.findMany({ where: missingWhere, select: { name: true }, orderBy: { name: 'asc' } })).map((c) => c.name)
+      : [];
     return {
       user: { id: user.id, email: user.email, role: user.role, clientId: user.clientId },
       client,
       app: {
         dryRun: ctx.config.EVOLUTION_DRY_RUN,
-        geminiConfigured: ctx.config.GEMINI_API_KEY.length > 0,
+        aiMissing,
       },
     };
   });

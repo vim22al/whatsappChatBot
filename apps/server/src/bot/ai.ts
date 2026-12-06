@@ -1,12 +1,30 @@
-import { GoogleGenAI, type Content } from '@google/genai';
+import type { Content } from '@google/genai';
 
 export interface ChatTurn {
   role: 'user' | 'model';
   text: string;
 }
 
+export const AI_PROVIDERS = ['gemini', 'openai', 'anthropic', 'xai', 'custom'] as const;
+export type AiProvider = (typeof AI_PROVIDERS)[number];
+
+/** Keep the labels and default models in step with apps/web/src/lib/ai-providers.ts. */
+export const AI_PROVIDER_INFO: Record<AiProvider, { label: string; defaultModel: string; baseUrl: string | null }> = {
+  gemini: { label: 'Google Gemini', defaultModel: 'gemini-3.8-flash', baseUrl: null },
+  openai: { label: 'OpenAI', defaultModel: 'gpt-6-luna', baseUrl: 'https://api.openai.com/v1' },
+  anthropic: { label: 'Anthropic (Claude)', defaultModel: 'claude-haiku-5-5', baseUrl: null },
+  xai: { label: 'xAI (Grok)', defaultModel: 'grok-4.20-0309-non-reasoning', baseUrl: 'https://api.x.ai/v1' },
+  // The admin enters the base URL
+  custom: { label: 'Other (OpenAI-compatible)', defaultModel: '', baseUrl: null },
+};
+
 export interface AiRequest {
+  provider: AiProvider;
   model: string;
+  /** Decrypted provider key. Never logged. */
+  apiKey: string;
+  /** Only used by the "custom" provider. */
+  baseUrl: string | null;
   systemPrompt: string;
   /** Oldest first; the last turn is the customer's current message. */
   history: ChatTurn[];
@@ -17,13 +35,16 @@ export interface AiReplier {
 }
 
 export const AI_TEMPERATURE = 0.4;
+/** Cap for models that answer directly. Replies are short; the prompt asks for that. */
 export const AI_MAX_OUTPUT_TOKENS = 800;
+/** Cap for models that may think first: thinking tokens count against the limit. */
+export const AI_MAX_OUTPUT_TOKENS_THINKING = 4096;
 
 /**
- * Gemini wants alternating user/model turns starting with a user turn:
- * merge neighbours with the same role and drop leading model turns.
+ * Merge neighbours with the same role and drop leading model turns, so the history alternates
+ * and starts with the customer (Gemini requires it; OpenAI and Anthropic are happy with it too).
  */
-export function toGeminiContents(history: readonly ChatTurn[]): Content[] {
+export function normalizeTurns(history: readonly ChatTurn[]): ChatTurn[] {
   const merged: ChatTurn[] = [];
   for (const turn of history) {
     const text = turn.text.trim();
@@ -33,7 +54,11 @@ export function toGeminiContents(history: readonly ChatTurn[]): Content[] {
     else merged.push({ role: turn.role, text });
   }
   while (merged[0]?.role === 'model') merged.shift();
-  return merged.map((t) => ({ role: t.role, parts: [{ text: t.text }] }));
+  return merged;
+}
+
+export function toGeminiContents(history: readonly ChatTurn[]): Content[] {
+  return normalizeTurns(history).map((t) => ({ role: t.role, parts: [{ text: t.text }] }));
 }
 
 /** Safety net for markdown that slips through: **bold** -> *bold*, "# Title" -> *Title*, "- item" -> "• item". */
@@ -47,56 +72,10 @@ export function toWhatsAppFormat(text: string): string {
     .trim();
 }
 
-export class GeminiReplier implements AiReplier {
-  private readonly client: GoogleGenAI | null;
-
-  constructor(
-    apiKey: string,
-    private readonly timeoutMs: number,
-  ) {
-    this.client = apiKey ? new GoogleGenAI({ apiKey }) : null;
-  }
-
-  async generate(req: AiRequest): Promise<string> {
-    if (!this.client) throw new Error('GEMINI_API_KEY is not set');
-    const contents = toGeminiContents(req.history);
-    if (contents.length === 0 || contents.at(-1)?.role !== 'user') throw new Error('No customer message to answer');
-
-    const controller = new AbortController();
-    let timer: NodeJS.Timeout | undefined;
-    const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        controller.abort();
-        reject(new Error(`AI timeout after ${this.timeoutMs} ms`));
-      }, this.timeoutMs);
-    });
-
-    try {
-      const res = await Promise.race([
-        this.client.models.generateContent({
-          model: req.model,
-          contents,
-          config: {
-            systemInstruction: req.systemPrompt,
-            temperature: AI_TEMPERATURE,
-            maxOutputTokens: AI_MAX_OUTPUT_TOKENS,
-            abortSignal: controller.signal,
-            httpOptions: { timeout: this.timeoutMs },
-            // 2.5 Flash "thinks" by default and thinking tokens count against maxOutputTokens.
-            // Short WhatsApp answers do not need it.
-            ...(/gemini-2\.5-flash/.test(req.model) ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
-          },
-        }),
-        timeout,
-      ]);
-      const text = res.text?.trim();
-      if (!text) {
-        const reason = res.candidates?.[0]?.finishReason ?? res.promptFeedback?.blockReason ?? 'unknown';
-        throw new Error(`Empty AI response (reason: ${reason})`);
-      }
-      return toWhatsAppFormat(text);
-    } finally {
-      clearTimeout(timer);
-    }
-  }
+/** What every provider adapter gets: a normalized history and an abort signal for the timeout. */
+export interface ProviderCall {
+  req: AiRequest;
+  turns: ChatTurn[];
+  signal: AbortSignal;
+  timeoutMs: number;
 }

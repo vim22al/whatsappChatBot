@@ -2,6 +2,7 @@
 # Coolify adds the Traefik labels and the HTTPS certificate for the domain set on the `app`
 # service (https://bot.avptechsolution.com:3000), so no ports are published on the host.
 # Every ${VAR} below shows up in Coolify's Environment Variables tab; ${VAR:?} must be filled there.
+# The AI provider key is not here: it is set per client in the dashboard.
 services:
   app:
     build: .
@@ -12,7 +13,6 @@ services:
       HOST: 0.0.0.0
       PORT: "3000"
       APP_ENCRYPTION_KEY: ${APP_ENCRYPTION_KEY:?}
-      GEMINI_API_KEY: ${GEMINI_API_KEY:?}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://bot.avptechsolution.com}
       # true until the webhook is switched to this app (milestone 5)
       EVOLUTION_DRY_RUN: ${EVOLUTION_DRY_RUN:-true}

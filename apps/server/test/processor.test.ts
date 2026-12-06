@@ -62,7 +62,7 @@ describe('customer messages', () => {
     await p.processMessage(client, msgOf(upsert({ text: 'Live OPD kya hai?' })));
     expect(ai.calls).toHaveLength(1);
     const call = ai.calls[0]!;
-    expect(call.model).toBe('gemini-2.5-flash');
+    expect(call).toMatchObject({ provider: 'gemini', model: 'gemini-3.8-flash', apiKey: 'test-ai-key', baseUrl: null });
     expect(call.systemPrompt).toContain('108 / 112');
     expect(call.systemPrompt).toContain('KNOWLEDGE');
     expect(call.history.map((t) => t.role)).toEqual(['user', 'model', 'user']);
@@ -85,6 +85,14 @@ describe('customer messages', () => {
     expect(out).toMatchObject({ action: 'replied', source: 'system', kind: 'ai_fallback', status: 'sent' });
     expect(evo.sent[0]!.text).toBe('Our team will get back to you shortly.');
     expect(store.outgoing()[0]!.error).toContain('quota exceeded');
+  });
+
+  it('no AI key saved -> fallback reply without calling any provider', async () => {
+    const p = makeProcessor();
+    const out = await p.processMessage(makeClient({ aiProvider: 'xai', aiApiKeyEnc: null }), msgOf(upsert({ text: 'price?' })));
+    expect(out).toMatchObject({ action: 'replied', source: 'system', kind: 'ai_fallback', status: 'sent' });
+    expect(ai.calls).toHaveLength(0);
+    expect(store.outgoing()[0]!.error).toMatch(/No API key saved for xAI \(Grok\)/);
   });
 
   it('handoff -> reply, needs human, paused, admin alerted', async () => {

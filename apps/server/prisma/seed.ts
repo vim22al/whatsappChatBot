@@ -69,7 +69,8 @@ async function main(): Promise<void> {
         evolutionApiKeyEnc: null, // set in the dashboard
         webhookSecretEnc: secrets.encrypt(generateWebhookSecret()),
         adminPhone: null,
-        geminiModel: 'gemini-2.5-flash',
+        aiProvider: 'gemini', // provider, model and API key are set in the dashboard
+        aiApiKeyEnc: null,
         isHealthcare: true,
         botEnabled: true,
         systemPrompt: HUMARA_DOCTOR_PROMPT,
