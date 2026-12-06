@@ -15,8 +15,8 @@ export interface AiProviderInfo {
 export const AI_PROVIDERS: Record<AiProvider, AiProviderInfo> = {
   gemini: {
     label: 'Google Gemini',
-    defaultModel: 'gemini-3.8-flash',
-    models: ['gemini-3.8-flash', 'gemini-3.5-flash-lite'],
+    defaultModel: 'gemini-3.5-flash-lite',
+    models: ['gemini-3.5-flash-lite', 'gemini-3.8-flash'],
     keyHint: 'Create a key in Google AI Studio.',
   },
   openai: {

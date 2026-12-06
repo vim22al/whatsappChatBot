@@ -148,7 +148,7 @@ Every client answers free questions with its own provider and key, set by a supe
 
 | Provider | Default model | Notes |
 | --- | --- | --- |
-| Google Gemini | `gemini-3.8-flash` | Key from Google AI Studio |
+| Google Gemini | `gemini-3.5-flash-lite` | Key from Google AI Studio. `gemini-3.8-flash` timed out (504 DEADLINE_EXCEEDED) in tests on 2026-12-06 |
 | OpenAI | `gpt-6-luna` | Reasoning models (GPT-5 and later, o-series) get low reasoning effort and no temperature |
 | Anthropic (Claude) | `claude-haiku-5-5` | Official SDK, low effort, no temperature |
 | xAI (Grok) | `grok-4.20-0309-non-reasoning` | `https://api.x.ai/v1` |
@@ -288,6 +288,7 @@ docker start $APP
 | No replies at all | Webhook not set on the instance, or `MESSAGES_UPSERT` not in its events, or wrong secret in the URL (app log shows `webhook rejected`) |
 | Replies are `[dry-run]` in the log | `EVOLUTION_DRY_RUN=true` |
 | Every AI answer is the fallback | No AI key saved for that client (yellow banner), a wrong key, no credit, or a retired model name. **Clients → the client → AI → Test AI** shows the provider's error; the `AI error` log line and the message in the inbox show it too |
+| **Test AI** says `504 DEADLINE_EXCEEDED` | The model took longer than `AI_TIMEOUT_MS` (20 s) even to start answering. Pick a faster model, e.g. `gemini-3.5-flash-lite`, save, test again |
 | `Evolution API key is not set for this client` | Add the key: **Clients → Edit → API key** |
 | Login says "Too many attempts" | 10 wrong tries in 15 minutes for that email. Wait 15 minutes |
 | Forgot a password | Run `create-admin` again with the same email |

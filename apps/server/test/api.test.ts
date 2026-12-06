@@ -232,7 +232,7 @@ describe('clients (superadmin)', () => {
     });
     expect(res.statusCode).toBe(201);
     const c = res.json().client;
-    expect(c).toMatchObject({ slug: 'city-clinic', evolutionUrl: 'https://evo.avptechsolution.com', adminPhone: '919876543210', hasApiKey: true, aiProvider: 'gemini', aiModel: 'gemini-3.8-flash', hasAiKey: false });
+    expect(c).toMatchObject({ slug: 'city-clinic', evolutionUrl: 'https://evo.avptechsolution.com', adminPhone: '919876543210', hasApiKey: true, aiProvider: 'gemini', aiModel: 'gemini-3.5-flash-lite', hasAiKey: false });
     expect(c.webhookUrl).toMatch(/^https:\/\/bot\.example\.test\/webhook\/evolution\/city-clinic\/[\w-]{32}$/);
     const row = await t.db.client.findUniqueOrThrow({ where: { id: c.id } });
     expect(row.evolutionApiKeyEnc).not.toContain('city-key-123');
@@ -295,10 +295,10 @@ describe('clients (superadmin)', () => {
 
     // back to Gemini with an empty model -> the Gemini default; base URL dropped; other fields untouched
     const gemini = await req('PATCH', `/api/clients/${id}`, { aiProvider: 'gemini', aiModel: '', aiApiKey: 'gm-key' });
-    expect(gemini.json().client).toMatchObject({ aiProvider: 'gemini', aiModel: 'gemini-3.8-flash', aiBaseUrl: null, name: 'AI Co' });
+    expect(gemini.json().client).toMatchObject({ aiProvider: 'gemini', aiModel: 'gemini-3.5-flash-lite', aiBaseUrl: null, name: 'AI Co' });
     // a PATCH without AI fields leaves them alone
     await req('PATCH', `/api/clients/${id}`, { name: 'AI Co 2' });
-    expect(await t.db.client.findUniqueOrThrow({ where: { id } })).toMatchObject({ aiProvider: 'gemini', aiModel: 'gemini-3.8-flash' });
+    expect(await t.db.client.findUniqueOrThrow({ where: { id } })).toMatchObject({ aiProvider: 'gemini', aiModel: 'gemini-3.5-flash-lite' });
   });
 
   it('test AI sends one small request with the stored provider, model and key', async () => {

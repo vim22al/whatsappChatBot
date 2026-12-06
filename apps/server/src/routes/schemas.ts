@@ -27,7 +27,7 @@ export const PhoneSchema = z
   .refine((s) => s === '' || (s.length >= 8 && s.length <= 15), 'Enter the number with country code, e.g. 919876543210')
   .transform((s) => (s === '' ? null : s));
 
-/** Model id as the provider names it, e.g. gemini-3.8-flash, claude-haiku-5-5, meta-llama/llama-4:free */
+/** Model id as the provider names it, e.g. gemini-3.5-flash-lite, claude-haiku-5-5, meta-llama/llama-4:free */
 export const AiModelSchema = z
   .string()
   .trim()

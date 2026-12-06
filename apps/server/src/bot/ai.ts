@@ -10,7 +10,7 @@ export type AiProvider = (typeof AI_PROVIDERS)[number];
 
 /** Keep the labels and default models in step with apps/web/src/lib/ai-providers.ts. */
 export const AI_PROVIDER_INFO: Record<AiProvider, { label: string; defaultModel: string; baseUrl: string | null }> = {
-  gemini: { label: 'Google Gemini', defaultModel: 'gemini-3.8-flash', baseUrl: null },
+  gemini: { label: 'Google Gemini', defaultModel: 'gemini-3.5-flash-lite', baseUrl: null },
   openai: { label: 'OpenAI', defaultModel: 'gpt-6-luna', baseUrl: 'https://api.openai.com/v1' },
   anthropic: { label: 'Anthropic (Claude)', defaultModel: 'claude-haiku-5-5', baseUrl: null },
   xai: { label: 'xAI (Grok)', defaultModel: 'grok-4.20-0309-non-reasoning', baseUrl: 'https://api.x.ai/v1' },
