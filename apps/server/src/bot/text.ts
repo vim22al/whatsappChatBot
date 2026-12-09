@@ -1,4 +1,6 @@
 const DEVANAGARI_DIGITS = /[०-९]/g;
+/** Emoji variation selectors: combining marks (Mn) that only pick emoji vs text style. */
+const VARIATION_SELECTORS = /[︀-️\u{E0100}-\u{E01EF}]/gu;
 
 /**
  * Normalise a customer message for keyword / menu matching.
@@ -7,13 +9,17 @@ const DEVANAGARI_DIGITS = /[०-९]/g;
  *   "1️⃣" -> "1",  "1." -> "1",  " Menu! " -> "menu",  "Hi 👋" -> "hi"
  * Extras on top of the n8n logic: NFKC (fullwidth digits), Hindi digits (१ -> 1),
  * and collapsing repeated whitespace.
+ * Vowel signs and other marks inside words (Hindi matras: "कॉल" vs "कल") are kept, so
+ * Hindi keywords match only the word they spell. Enclosing marks (the keycap in "1️⃣")
+ * and variation selectors are still dropped.
  */
 export function normalizeText(raw: string): string {
   return raw
     .normalize('NFKC')
     .replace(DEVANAGARI_DIGITS, (d) => String(d.charCodeAt(0) - 0x0966))
+    .replace(VARIATION_SELECTORS, '')
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s]/gu, '')
+    .replace(/[^\p{L}\p{N}\p{Mn}\p{Mc}\s]/gu, '')
     .replace(/\s+/g, ' ')
     .trim();
 }

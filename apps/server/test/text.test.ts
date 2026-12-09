@@ -15,8 +15,19 @@ describe('normalizeText (port of the n8n Menu Replies normaliser)', () => {
     ['１', '1'], // fullwidth digit
     ['१', '1'], // Devanagari digit
     ['🙏', ''],
+    ['❤️ Hi', 'hi'], // emoji with a variation selector
+    ['कॉल करो!', 'कॉल करो'], // Hindi vowel signs are kept
+    ['नमस्ते 🙏', 'नमस्ते'],
   ])('%j -> %j', (input, expected) => {
     expect(normalizeText(input)).toBe(expected);
+  });
+
+  it('keeps Hindi words with different vowel signs apart', () => {
+    expect(normalizeText('कॉल करो')).not.toBe(normalizeText('कल करो'));
+  });
+
+  it('treats the composed and decomposed nukta the same', () => {
+    expect(normalizeText('फ़ोन')).toBe(normalizeText('फ़ोन'));
   });
 });
 
@@ -56,5 +67,21 @@ describe('handoff keywords', () => {
 
   it.each(['agents123', 'humane', 'call metro', 'appointment kaise book karein'])('%j is not a handoff', (t) => {
     expect(isHandoffRequest(t, kw)).toBe(false);
+  });
+
+  describe('in Hindi script', () => {
+    const hindi = ['कॉल करो', 'मुझे कॉल', 'बात करनी है', 'फ़ोन करो'];
+    it.each(['कृपया कॉल करो', 'मुझे कॉल कीजिए', 'डॉक्टर से बात करनी है 🙏', 'फ़ोन करो', 'फ़ोन करो'])('%j is a handoff', (t) => {
+      expect(isHandoffRequest(t, hindi)).toBe(true);
+    });
+
+    it.each(['appointment कल कर दो', 'कल करो', 'मुझे कल appointment चाहिए', 'बात', 'फोन नंबर क्या है'])('%j is not a handoff', (t) => {
+      expect(isHandoffRequest(t, hindi)).toBe(false);
+    });
+  });
+
+  it('matches a configured greeting in Hindi script', () => {
+    expect(isGreeting('नमस्ते 🙏', ['नमस्ते'])).toBe(true);
+    expect(isGreeting('नमस्ते', ['नमस'])).toBe(false);
   });
 });
