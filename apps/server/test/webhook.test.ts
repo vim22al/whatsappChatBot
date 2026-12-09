@@ -5,9 +5,10 @@ import { SessionService } from '../src/auth/session.js';
 import { BotProcessor } from '../src/bot/processor.js';
 import type { AppConfig } from '../src/config.js';
 import type { AppContext } from '../src/context.js';
+import { CrmLeads } from '../src/crm/leads.js';
 import type { Db } from '../src/db.js';
 import { EventBus } from '../src/events.js';
-import { FakeAi, FakeEvolution, makeClient, MemoryStore, secrets, silentLog, testConfig, upsert } from './helpers.js';
+import { FakeAi, FakeCrm, FakeEvolution, makeClient, MemoryStore, secrets, silentLog, testConfig, upsert } from './helpers.js';
 
 let app: FastifyInstance;
 let store: MemoryStore;
@@ -34,6 +35,8 @@ beforeEach(async () => {
     ai: new FakeAi(),
     events: new EventBus(),
     processor,
+    crm: new FakeCrm(),
+    crmLeads: new CrmLeads({ crm: new FakeCrm(), secrets, store, log: silentLog }),
   };
   app = await buildApp(ctx);
 });

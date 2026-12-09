@@ -3,7 +3,8 @@ import { z } from 'zod';
 import { HttpError, requireClientAccess } from '../auth/guard.js';
 import type { Role } from '../auth/session.js';
 import type { AppContext } from '../context.js';
-import type { Contact, Message, Prisma } from '../db.js';
+import { crmLeadUrl, crmMissing } from '../crm/leads.js';
+import type { Client, Contact, Message, Prisma } from '../db.js';
 import { audit } from '../lib/audit.js';
 import { IdParams, parseBody } from './validation.js';
 
@@ -28,8 +29,38 @@ export function contactDto(c: Contact, now = new Date()) {
     firstSeenAt: c.firstSeenAt,
     lastSeenAt: c.lastSeenAt,
     lastMessageAt: c.lastMessageAt,
+    crmLeadId: c.crmLeadId,
+    crmLeadAt: c.crmLeadAt,
+    crmError: c.crmError,
   };
 }
+
+type CrmFields = Pick<
+  Client,
+  'id' | 'slug' | 'name' | 'crmEnabled' | 'crmUrl' | 'crmApiTokenEnc' | 'crmLeadSourceId' | 'crmLeadStatusId' | 'crmAssignedStaffId'
+>;
+
+/** CRM state of a chat for the inbox; null when the client does not use CRM leads. */
+function crmInfo(client: CrmFields, contact: Contact) {
+  if (!client.crmEnabled || !client.crmUrl) return null;
+  return {
+    ready: crmMissing(client) === null,
+    leadUrl: contact.crmLeadId ? crmLeadUrl(client.crmUrl, contact.crmLeadId) : null,
+  };
+}
+
+const CRM_SELECT = {
+  id: true,
+  slug: true,
+  name: true,
+  isActive: true,
+  crmEnabled: true,
+  crmUrl: true,
+  crmApiTokenEnc: true,
+  crmLeadSourceId: true,
+  crmLeadStatusId: true,
+  crmAssignedStaffId: true,
+} as const;
 
 export function messageDto(m: Message) {
   return {
@@ -197,7 +228,7 @@ export async function inboxRoutes(app: FastifyInstance, ctx: AppContext): Promis
     const contact = await loadContact(req);
     const user = req.user!;
     const [client, notes, incoming] = await Promise.all([
-      db.client.findUniqueOrThrow({ where: { id: contact.clientId }, select: { id: true, name: true, isActive: true } }),
+      db.client.findUniqueOrThrow({ where: { id: contact.clientId }, select: CRM_SELECT }),
       db.note.findMany({
         where: { contactId: contact.id },
         orderBy: { createdAt: 'desc' },
@@ -208,7 +239,8 @@ export async function inboxRoutes(app: FastifyInstance, ctx: AppContext): Promis
     ]);
     return {
       contact: contactDto(contact),
-      client,
+      client: { id: client.id, name: client.name, isActive: client.isActive },
+      crm: crmInfo(client, contact),
       canReply: client.isActive && incoming > 0,
       takeoverMinutes: ctx.config.HUMAN_TAKEOVER_PAUSE_MINUTES,
       notes: notes.map((n) => ({
@@ -311,6 +343,24 @@ export async function inboxRoutes(app: FastifyInstance, ctx: AppContext): Promis
     });
     contactChanged(updated);
     return { contact: contactDto(updated) };
+  });
+
+  /** "Save in CRM": the same lead push as a call request (an existing lead with the number is linked, not duplicated). */
+  app.post('/api/contacts/:contactId/crm-lead', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req) => {
+    const contact = await loadContact(req);
+    const client = await db.client.findUniqueOrThrow({ where: { id: contact.clientId }, select: CRM_SELECT });
+    if (!client.crmEnabled) throw new HttpError(409, 'CRM leads are switched off for this client.');
+    const missing = crmMissing(client);
+    if (missing) throw new HttpError(409, `${missing} (client settings).`);
+    const user = req.user!;
+    const result = await ctx.crmLeads.push(client, contact, { trigger: 'manual', byUser: user.email });
+    await audit(db, ctx.log, user.id, 'contact.crm_lead', {
+      contactId: contact.id,
+      ok: result.ok,
+      ...(result.ok ? { action: result.action, leadId: result.leadId } : { error: result.error.slice(0, 200) }),
+    });
+    const updated = await db.contact.findUniqueOrThrow({ where: { id: contact.id } });
+    return { result, contact: contactDto(updated), crm: crmInfo(client, updated) };
   });
 
   app.post('/api/contacts/:contactId/notes', async (req, reply) => {

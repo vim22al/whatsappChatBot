@@ -17,7 +17,9 @@ export interface NewMessage {
   error?: string | null;
 }
 
-export type ContactPatch = Partial<Pick<Contact, 'botPausedUntil' | 'needsHuman' | 'awaitingText' | 'lastMessageAt'>>;
+export type ContactPatch = Partial<
+  Pick<Contact, 'botPausedUntil' | 'needsHuman' | 'awaitingText' | 'lastMessageAt' | 'crmLeadId' | 'crmLeadAt' | 'crmError'>
+>;
 
 /** Persistence used by the bot processor. Prisma in production, in-memory in tests. */
 export interface BotStore {

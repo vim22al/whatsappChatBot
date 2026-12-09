@@ -26,6 +26,12 @@ export interface ClientDto {
   hasAiKey: boolean;
   isHealthcare: boolean;
   botEnabled: boolean;
+  crmEnabled: boolean;
+  crmUrl: string | null;
+  hasCrmToken: boolean;
+  crmLeadSourceId: number | null;
+  crmLeadStatusId: number | null;
+  crmAssignedStaffId: number | null;
   webhookUrl: string;
   createdAt: string;
   updatedAt: string;
@@ -49,6 +55,14 @@ export interface ClientInput {
   isHealthcare: boolean;
   botEnabled: boolean;
   isActive: boolean;
+  crmEnabled: boolean;
+  crmUrl: string;
+  /** Write-only: empty = keep the saved token */
+  crmApiToken?: string;
+  /** Perfex ids as typed; the server checks them */
+  crmLeadSourceId: string;
+  crmLeadStatusId: string;
+  crmAssignedStaffId: string;
 }
 
 export interface MenuItem {
@@ -93,6 +107,7 @@ export interface TestChatResult {
 export type ConnectionResult = { ok: true; state: string } | { ok: false; status: number | null; error: string };
 export type AiTestResult = { ok: true; ms: number; reply: string } | { ok: false; ms: number; error: string };
 export type SetWebhookResult = { ok: true } | { ok: false; status: number | null; error: string };
+export type CrmTestResult = { ok: true; ms: number } | { ok: false; status: number | null; error: string };
 
 // ---------- Inbox, contacts, stats (milestone 3) ----------
 
@@ -113,6 +128,12 @@ export interface ContactDto {
   firstSeenAt: string;
   lastSeenAt: string;
   lastMessageAt: string;
+  /** Perfex lead of this customer, once saved in (or found in) the CRM */
+  crmLeadId: number | null;
+  /** Last time the app tried to save this customer in the CRM */
+  crmLeadAt: string | null;
+  /** Why that try failed; null after a success */
+  crmError: string | null;
 }
 
 export interface MessageDto {
@@ -155,10 +176,22 @@ export interface NoteDto {
 export interface ContactDetail {
   contact: ContactDto;
   client: { id: string; name: string; isActive: boolean };
+  /** null when the client does not use CRM leads */
+  crm: CrmInfo | null;
   canReply: boolean;
   takeoverMinutes: number;
   notes: NoteDto[];
 }
+
+export interface CrmInfo {
+  /** Settings complete, so "Save in CRM" works */
+  ready: boolean;
+  leadUrl: string | null;
+}
+
+export type CrmPushResult =
+  | { ok: true; action: 'created' | 'existing'; leadId: number | null }
+  | { ok: false; error: string };
 
 export interface ContactsPage {
   contacts: (ContactDto & { messageCount: number })[];

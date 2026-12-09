@@ -36,7 +36,7 @@ import { api, ApiError, errorMessage } from '@/lib/api';
 import { AI_PROVIDER_ORDER, AI_PROVIDERS, type AiProvider } from '@/lib/ai-providers';
 import { ME_KEY, useSession } from '@/lib/auth';
 import { copyText, usePageTitle, useUnsavedChangesWarning } from '@/lib/hooks';
-import type { AiTestResult, ClientDto, ClientInput, ConnectionResult, SetWebhookResult } from '@/lib/types';
+import type { AiTestResult, ClientDto, ClientInput, ConnectionResult, CrmTestResult, SetWebhookResult } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { CLIENTS_KEY } from './ClientsPage';
 
@@ -56,7 +56,15 @@ const EMPTY: ClientInput = {
   isHealthcare: false,
   botEnabled: true,
   isActive: true,
+  crmEnabled: false,
+  crmUrl: '',
+  crmApiToken: '',
+  crmLeadSourceId: '',
+  crmLeadStatusId: '',
+  crmAssignedStaffId: '',
 };
+
+const idText = (id: number | null) => (id === null ? '' : String(id));
 
 function fromDto(c: ClientDto): ClientInput {
   return {
@@ -73,6 +81,12 @@ function fromDto(c: ClientDto): ClientInput {
     isHealthcare: c.isHealthcare,
     botEnabled: c.botEnabled,
     isActive: c.isActive,
+    crmEnabled: c.crmEnabled,
+    crmUrl: c.crmUrl ?? '',
+    crmApiToken: '',
+    crmLeadSourceId: idText(c.crmLeadSourceId),
+    crmLeadStatusId: idText(c.crmLeadStatusId),
+    crmAssignedStaffId: idText(c.crmAssignedStaffId),
   };
 }
 
@@ -169,6 +183,7 @@ function ClientForm({ saved, onSaved }: { saved: ClientDto | null; onSaved: (c: 
       const body: Record<string, unknown> = { ...form };
       if (!form.apiKey) delete body.apiKey;
       if (!form.aiApiKey) delete body.aiApiKey;
+      if (!form.crmApiToken) delete body.crmApiToken;
       if (saved) {
         delete body.slug;
         return (await api<{ client: ClientDto }>(`/api/clients/${saved.id}`, { method: 'PATCH', body })).client;
@@ -404,6 +419,106 @@ function ClientForm({ saved, onSaved }: { saved: ClientDto | null; onSaved: (c: 
 
           <Card>
             <CardHeader>
+              <CardTitle>CRM leads</CardTitle>
+              <CardDescription>
+                When a customer asks for a call, the bot saves them as a lead in Perfex CRM (REST API module).
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="grid gap-4 sm:grid-cols-2">
+              <div className="sm:col-span-2">
+                <SwitchField
+                  id="crmEnabled"
+                  label="Save call requests as leads"
+                  description="One lead per phone number. If the CRM already has the number, the chat is linked to that lead."
+                  checked={form.crmEnabled}
+                  onCheckedChange={(v) => set('crmEnabled', v)}
+                />
+              </div>
+              <Field
+                id="crmUrl"
+                label="CRM address"
+                error={fieldError('crmUrl')}
+                description="For example https://ai.lyicrm.com. You can leave out the /admin part."
+                className="sm:col-span-2"
+              >
+                <Input
+                  id="crmUrl"
+                  inputMode="url"
+                  autoComplete="off"
+                  value={form.crmUrl}
+                  onChange={(e) => set('crmUrl', e.target.value)}
+                />
+              </Field>
+              <Field
+                id="crmApiToken"
+                label="API token"
+                error={fieldError('crmApiToken')}
+                description={
+                  saved?.hasCrmToken
+                    ? 'A token is saved. Leave blank to keep it.'
+                    : 'In Perfex: Setup > API > API Management. Give it the Leads permissions "get" and "create". Stored encrypted.'
+                }
+                className="sm:col-span-2"
+              >
+                <Input
+                  id="crmApiToken"
+                  type="password"
+                  autoComplete="new-password"
+                  placeholder={saved?.hasCrmToken ? '••••••••  (saved)' : ''}
+                  value={form.crmApiToken}
+                  onChange={(e) => set('crmApiToken', e.target.value)}
+                />
+              </Field>
+              <div className="grid gap-4 sm:col-span-2 sm:grid-cols-3">
+                <Field
+                  id="crmLeadSourceId"
+                  label="Lead source ID"
+                  error={fieldError('crmLeadSourceId')}
+                  description="Setup > Leads > Sources"
+                >
+                  <Input
+                    id="crmLeadSourceId"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    value={form.crmLeadSourceId}
+                    onChange={(e) => set('crmLeadSourceId', e.target.value)}
+                  />
+                </Field>
+                <Field
+                  id="crmLeadStatusId"
+                  label="Lead status ID"
+                  error={fieldError('crmLeadStatusId')}
+                  description="Setup > Leads > Statuses"
+                >
+                  <Input
+                    id="crmLeadStatusId"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    value={form.crmLeadStatusId}
+                    onChange={(e) => set('crmLeadStatusId', e.target.value)}
+                  />
+                </Field>
+                <Field
+                  id="crmAssignedStaffId"
+                  label="Assigned staff ID"
+                  error={fieldError('crmAssignedStaffId')}
+                  description="The number in the staff member's page URL"
+                >
+                  <Input
+                    id="crmAssignedStaffId"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    value={form.crmAssignedStaffId}
+                    onChange={(e) => set('crmAssignedStaffId', e.target.value)}
+                  />
+                </Field>
+              </div>
+              {saved && <CrmTest client={saved} dirty={dirty} />}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
               <CardTitle>Bot</CardTitle>
             </CardHeader>
             <CardContent className="space-y-3">
@@ -495,6 +610,54 @@ function AiTest({ client, dirty }: { client: ClientDto; dirty: boolean }) {
             <XCircleIcon className="mt-0.5 size-4 shrink-0 text-destructive" />
             <div className="min-w-0 break-words">
               <div className="font-medium text-destructive">AI test failed</div>
+              <div className="text-muted-foreground">{result.error}</div>
+            </div>
+          </div>
+        ))}
+    </div>
+  );
+}
+
+/** A harmless lead search in the CRM with the saved address and token. */
+function CrmTest({ client, dirty }: { client: ClientDto; dirty: boolean }) {
+  const [result, setResult] = useState<CrmTestResult | null>(null);
+  const test = useMutation({
+    mutationFn: () => api<CrmTestResult>(`/api/clients/${client.id}/test-crm`, { method: 'POST' }),
+    onMutate: () => setResult(null),
+    onSuccess: setResult,
+    onError: (err) => setResult({ ok: false, status: null, error: errorMessage(err) }),
+  });
+  const blocked = dirty
+    ? 'Save your changes first.'
+    : !client.crmUrl
+      ? 'Add the CRM address first.'
+      : !client.hasCrmToken
+        ? 'Add the API token first.'
+        : null;
+
+  return (
+    <div className="space-y-2 sm:col-span-2">
+      <div className="flex flex-wrap items-center gap-3">
+        <Button type="button" variant="outline" onClick={() => test.mutate()} disabled={test.isPending || blocked !== null}>
+          {test.isPending ? <Loader2Icon className="animate-spin" /> : <PlugZapIcon />}
+          Test CRM
+        </Button>
+        {blocked && <span className="text-xs text-muted-foreground">{blocked}</span>}
+      </div>
+      {result &&
+        (result.ok ? (
+          <div className="flex gap-2 rounded-md border border-success/40 bg-success/10 p-3 text-sm">
+            <CheckCircle2Icon className="mt-0.5 size-4 shrink-0 text-success" />
+            <div className="min-w-0 break-words">
+              <div className="font-medium">CRM answered in {(result.ms / 1000).toFixed(1)} s</div>
+              <div className="text-muted-foreground">The address and the token work, and the token can search leads.</div>
+            </div>
+          </div>
+        ) : (
+          <div className="flex gap-2 rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm">
+            <XCircleIcon className="mt-0.5 size-4 shrink-0 text-destructive" />
+            <div className="min-w-0 break-words">
+              <div className="font-medium text-destructive">CRM test failed{result.status ? ` (${result.status})` : ''}</div>
               <div className="text-muted-foreground">{result.error}</div>
             </div>
           </div>

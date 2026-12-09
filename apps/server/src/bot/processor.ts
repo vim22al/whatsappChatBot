@@ -1,6 +1,7 @@
 import PQueue from 'p-queue';
 import type { Logger } from 'pino';
 import type { Client, Contact, MenuItem, Message } from '../db.js';
+import { crmReady, type CrmLeads } from '../crm/leads.js';
 import type { EvolutionApi, EvolutionConn } from '../evolution/client.js';
 import type { EventBus } from '../events.js';
 import type { SecretBox } from '../lib/crypto.js';
@@ -40,6 +41,8 @@ export interface ProcessorDeps {
   config: BotConfig;
   log: Logger;
   events?: EventBus;
+  /** Saves call requests as leads in the client's CRM (when the client has it switched on). */
+  crmLeads?: CrmLeads;
   now?: () => Date;
 }
 
@@ -247,6 +250,8 @@ export class BotProcessor {
         this.deps.events?.emit({ type: 'contact', clientId: client.id, contactId: contact.id });
         const status = await this.sendReply(client, current, decision.text, 'system', 'handoff', null, log);
         await this.alertAdmin(client, current, msg.text, log);
+        // After the reply: a slow or broken CRM must never hold up the customer's answer
+        if (this.deps.crmLeads && crmReady(client)) await this.deps.crmLeads.push(client, current, { trigger: 'call_request' });
         return { action: 'replied', decision: 'handoff', source: 'system', kind: 'handoff', status, text: decision.text };
       }
 

@@ -12,10 +12,12 @@ import { BotProcessor } from '../src/bot/processor.js';
 import { PrismaBotStore } from '../src/bot/store.js';
 import { loadConfig } from '../src/config.js';
 import type { AppContext } from '../src/context.js';
+import { CrmLeads } from '../src/crm/leads.js';
+import { CrmError } from '../src/crm/perfex.js';
 import { EventBus } from '../src/events.js';
 import { SecretBox } from '../src/lib/crypto.js';
 import { csvCell, csvPhone, formatDateTime } from '../src/routes/contacts.js';
-import { FakeAi, FakeEvolution, makeClient, silentLog, testConfig, upsert } from './helpers.js';
+import { crmOn, FakeAi, FakeCrm, FakeEvolution, makeClient, silentLog, testConfig, upsert } from './helpers.js';
 import { startTestDb, type TestDb } from './pg.js';
 
 const PASSWORD = 'correct horse battery';
@@ -25,6 +27,7 @@ const HOOK = '/webhook/evolution/humara-doctor/hd-secret';
 
 let t: TestDb;
 let evo: FakeEvolution;
+let crm: FakeCrm;
 let ctx: AppContext;
 let app: FastifyInstance;
 let hdId: string;
@@ -39,6 +42,9 @@ beforeAll(async () => {
   evo = new FakeEvolution();
   const ai = new FakeAi();
   const events = new EventBus();
+  crm = new FakeCrm();
+  const store = new PrismaBotStore(t.db);
+  const crmLeads = new CrmLeads({ crm, secrets, store, events, log: silentLog });
   ctx = {
     config,
     db: t.db,
@@ -48,7 +54,9 @@ beforeAll(async () => {
     evolution: evo,
     ai,
     events,
-    processor: new BotProcessor({ store: new PrismaBotStore(t.db), evolution: evo, ai, secrets, events, log: silentLog, config: testConfig }),
+    processor: new BotProcessor({ store, evolution: evo, ai, secrets, events, crmLeads, log: silentLog, config: testConfig }),
+    crm,
+    crmLeads,
   };
   const hd = makeClient();
   hdId = (
@@ -386,5 +394,51 @@ describe('live events (SSE)', () => {
     expect(buffer).toContain('event: message');
     expect(buffer).not.toContain('nope');
     abort.abort();
+  });
+});
+
+describe('CRM leads', () => {
+  it('a call request saves a lead and the chat links to it; "Save in CRM" links or creates, and keeps errors', async () => {
+    await t.db.client.update({ where: { id: hdId }, data: crmOn('hd-crm-token', secrets) });
+    crm.leads = [];
+    const GITA = '919833333333@s.whatsapp.net';
+    await webhook(upsert({ text: 'hi', remoteJid: GITA, pushName: 'Gita 🌸' }));
+    expect(crm.leads).toHaveLength(0);
+    await webhook(upsert({ text: 'please call me back tomorrow', remoteJid: GITA, pushName: 'Gita 🌸' }));
+    expect(crm.leads).toHaveLength(1);
+    const gitaLead = crm.leads[0]!;
+    expect(gitaLead).toMatchObject({ name: 'Gita', phonenumber: '+919833333333', token: 'hd-crm-token', source: 2, status: 1, assigned: 5 });
+
+    const agent = await as('hd-agent@avp.test');
+    const gita = await contactId(GITA);
+    const detail = (await agent('GET', `/api/contacts/${gita}`)).json();
+    expect(detail.crm).toEqual({ ready: true, leadUrl: `https://crm.example.test/admin/leads/index/${gitaLead.id}` });
+    expect(detail.contact).toMatchObject({ needsHuman: true, crmLeadId: gitaLead.id, crmError: null });
+    expect(JSON.stringify(detail)).not.toContain('crmApiTokenEnc');
+
+    // Gita's number is already a lead: linked, not duplicated
+    let res = await agent('POST', `/api/contacts/${gita}/crm-lead`);
+    expect(res.json().result).toEqual({ ok: true, action: 'existing', leadId: gitaLead.id });
+    expect(crm.leads).toHaveLength(1);
+
+    // Ramesh asked for a human before the CRM was switched on: saved by hand
+    const ramesh = await contactId(RAMESH);
+    res = await agent('POST', `/api/contacts/${ramesh}/crm-lead`);
+    expect(res.json()).toMatchObject({ result: { ok: true, action: 'created' }, contact: { crmLeadId: crm.leads[1]!.id } });
+    expect(crm.leads[1]!.description).toContain('Saved from the WhatsApp inbox (Humara Doctor) by hd-agent@avp.test.');
+    expect(await t.db.auditLog.count({ where: { action: 'contact.crm_lead' } })).toBe(2);
+
+    // CRM down: the error is returned and kept on the chat
+    crm.failWith = new CrmError('Cannot reach the CRM: timeout', null);
+    const sita = await contactId(SITA);
+    res = await agent('POST', `/api/contacts/${sita}/crm-lead`);
+    expect(res.json()).toMatchObject({ result: { ok: false, error: 'Cannot reach the CRM: timeout' }, contact: { crmError: 'Cannot reach the CRM: timeout' } });
+    crm.failWith = null;
+
+    // Another client's agent cannot; switched off -> 409 and no CRM block
+    expect((await (await as('other-agent@avp.test'))('POST', `/api/contacts/${gita}/crm-lead`)).statusCode).toBe(403);
+    await t.db.client.update({ where: { id: hdId }, data: { crmEnabled: false } });
+    expect((await agent('POST', `/api/contacts/${gita}/crm-lead`)).statusCode).toBe(409);
+    expect((await agent('GET', `/api/contacts/${gita}`)).json().crm).toBeNull();
   });
 });

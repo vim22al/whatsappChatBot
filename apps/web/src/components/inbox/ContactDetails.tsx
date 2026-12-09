@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Loader2Icon, Trash2Icon } from 'lucide-react';
+import { ExternalLinkIcon, Loader2Icon, Trash2Icon, UserPlusIcon } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { TagInput } from '@/components/TagInput';
@@ -8,7 +8,7 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { api, errorMessage } from '@/lib/api';
 import { formatDateTime, formatPhone } from '@/lib/format';
-import type { ContactDetail, ContactDto, NoteDto } from '@/lib/types';
+import type { ContactDetail, ContactDto, CrmInfo, CrmPushResult, NoteDto } from '@/lib/types';
 
 /** Contact facts, tags and internal notes (never sent to the customer). */
 export function ContactDetails({ detail }: { detail: ContactDetail }) {
@@ -61,6 +61,8 @@ export function ContactDetails({ detail }: { detail: ContactDetail }) {
           </>
         )}
       </dl>
+
+      {detail.crm && <CrmLead contact={contact} crm={detail.crm} />}
 
       <div className="space-y-1.5">
         <Label htmlFor="contact-tags">Tags</Label>
@@ -121,6 +123,57 @@ export function ContactDetails({ detail }: { detail: ContactDetail }) {
           </ul>
         )}
       </div>
+    </div>
+  );
+}
+
+/** The customer's Perfex lead: a link once saved, otherwise "Save in CRM" (also after a failed call request). */
+function CrmLead({ contact, crm }: { contact: ContactDto; crm: CrmInfo }) {
+  const qc = useQueryClient();
+  const save = useMutation({
+    mutationFn: () =>
+      api<{ result: CrmPushResult; contact: ContactDto; crm: CrmInfo | null }>(`/api/contacts/${contact.id}/crm-lead`, {
+        method: 'POST',
+      }),
+    onSuccess: (res) => {
+      qc.setQueryData<ContactDetail>(['contact', contact.id], (d) => (d ? { ...d, contact: res.contact, crm: res.crm } : d));
+      const r = res.result;
+      if (!r.ok) toast.error(r.error);
+      else if (r.action === 'existing') toast.success(`Already in the CRM${r.leadId ? `: linked to lead #${r.leadId}` : ''}`);
+      else toast.success('Saved as a lead in the CRM');
+    },
+    onError: (err) => toast.error(errorMessage(err)),
+  });
+
+  return (
+    <div className="space-y-2">
+      <div className="text-sm font-medium">CRM lead</div>
+      {contact.crmLeadId && crm.leadUrl ? (
+        <a
+          href={crm.leadUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1.5 text-sm font-medium text-primary underline-offset-4 hover:underline"
+        >
+          Lead #{contact.crmLeadId}
+          <ExternalLinkIcon className="size-3.5" />
+        </a>
+      ) : (
+        <p className="text-xs text-muted-foreground">
+          {crm.ready ? 'Not in the CRM yet. Call requests are saved automatically.' : 'The CRM settings of this client are incomplete.'}
+        </p>
+      )}
+      {contact.crmError && (
+        <p className="text-xs break-words text-destructive">
+          Could not save{contact.crmLeadAt ? ` (${formatDateTime(contact.crmLeadAt)})` : ''}: {contact.crmError}
+        </p>
+      )}
+      {(!contact.crmLeadId || contact.crmError) && (
+        <Button size="sm" variant="outline" disabled={!crm.ready || save.isPending} onClick={() => save.mutate()}>
+          {save.isPending ? <Loader2Icon className="animate-spin" /> : <UserPlusIcon />}
+          {contact.crmError ? 'Try again' : 'Save in CRM'}
+        </Button>
+      )}
     </div>
   );
 }

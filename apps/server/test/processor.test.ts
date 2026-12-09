@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { parseWebhook, type IncomingMessage } from '../src/bot/extract.js';
 import { BotProcessor, type BotConfig } from '../src/bot/processor.js';
-import { FakeAi, FakeEvolution, makeClient, MemoryStore, n8n, secrets, silentLog, testConfig, upsert } from './helpers.js';
+import { CrmLeads } from '../src/crm/leads.js';
+import { CrmError } from '../src/crm/perfex.js';
+import { crmOn, FakeAi, FakeCrm, FakeEvolution, makeClient, MemoryStore, n8n, secrets, silentLog, testConfig, upsert } from './helpers.js';
 
 function msgOf(body: unknown): IncomingMessage {
   const [r] = parseWebhook(body);
@@ -142,6 +144,69 @@ describe('customer messages', () => {
     const p = makeProcessor();
     await p.processMessage(makeClient(), msgOf(upsert({ text: '1' })));
     expect(store.outgoing()[0]).toMatchObject({ status: 'failed', error: 'send: HTTP 500' });
+  });
+});
+
+describe('CRM leads (call requests)', () => {
+  let crm: FakeCrm;
+  const processor = () => {
+    crm = new FakeCrm();
+    const crmLeads = new CrmLeads({ crm, secrets, store, log: silentLog, now: () => clock });
+    return new BotProcessor({ store, evolution: evo, ai, secrets, crmLeads, log: silentLog, config: testConfig, now: () => clock });
+  };
+
+  it('call request -> the customer gets the reply, then the lead is saved; a later request does not duplicate it', async () => {
+    const p = processor();
+    const client = makeClient(crmOn());
+    await p.processMessage(client, msgOf(upsert({ text: 'hi' })));
+    const out = await p.processMessage(client, msgOf(upsert({ text: 'please call me' })));
+    expect(out).toMatchObject({ action: 'replied', decision: 'handoff', status: 'sent' });
+    expect(evo.sent.at(-1)!.text).toBe('Team will contact you.');
+    expect(crm.leads).toHaveLength(1);
+    expect(crm.leads[0]).toMatchObject({
+      name: 'Ramesh',
+      phonenumber: '+919999999999',
+      source: 2,
+      status: 1,
+      assigned: 5,
+      tags: 'WhatsApp Bot',
+      token: 'crm-token',
+    });
+    expect(crm.leads[0]!.description).toContain('Asked: "please call me"');
+    expect(crm.leads[0]!.description).toContain('Bot: Team will contact you.');
+    expect(store.contacts[0]).toMatchObject({ needsHuman: true, crmLeadId: 101, crmLeadAt: clock, crmError: null });
+
+    // After the handoff pause the customer asks again: linked to the same lead
+    clock = new Date(clock.getTime() + testConfig.handoffPauseMs + 60_000);
+    await p.processMessage(client, msgOf(upsert({ text: 'call me' })));
+    expect(crm.leads).toHaveLength(1);
+    expect(crm.searches).toEqual(['9999999999', '9999999999']);
+  });
+
+  it('CRM switched off or settings incomplete -> no CRM request', async () => {
+    const p = processor();
+    await p.processMessage(makeClient({ ...crmOn(), crmEnabled: false }), msgOf(upsert({ text: 'call me', remoteJid: '919811111111@s.whatsapp.net' })));
+    await p.processMessage(makeClient({ ...crmOn(), crmLeadStatusId: null }), msgOf(upsert({ text: 'call me', remoteJid: '919822222222@s.whatsapp.net' })));
+    expect(crm.searches).toHaveLength(0);
+    expect(evo.sent).toHaveLength(2);
+  });
+
+  it('CRM down -> the reply still goes out and the error is kept on the chat', async () => {
+    const p = processor();
+    crm.failWith = new CrmError('Cannot reach the CRM: timeout', null);
+    const out = await p.processMessage(makeClient(crmOn()), msgOf(upsert({ text: 'call me' })));
+    expect(out).toMatchObject({ decision: 'handoff', status: 'sent' });
+    expect(store.contacts[0]).toMatchObject({ needsHuman: true, crmLeadId: null, crmError: 'Cannot reach the CRM: timeout' });
+  });
+
+  it('questions and menu replies never create leads', async () => {
+    const p = processor();
+    const client = makeClient(crmOn());
+    await p.processMessage(client, msgOf(upsert({ text: 'hi' })));
+    await p.processMessage(client, msgOf(upsert({ text: '3' })));
+    await p.processMessage(client, msgOf(upsert({ text: 'OPD timing?' })));
+    expect(crm.leads).toHaveLength(0);
+    expect(crm.searches).toHaveLength(0);
   });
 });
 

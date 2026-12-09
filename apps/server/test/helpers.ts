@@ -5,6 +5,7 @@ import { pino } from 'pino';
 import type { AiReplier, AiRequest } from '../src/bot/ai.js';
 import type { BotConfig, ClientWithMenu } from '../src/bot/processor.js';
 import type { BotStore, ContactPatch, NewMessage, Status } from '../src/bot/store.js';
+import type { CrmApi, CrmConn, FoundLead, NewLead } from '../src/crm/perfex.js';
 import type { Contact, Message } from '../src/db.js';
 import type { EvolutionApi, EvolutionConn } from '../src/evolution/client.js';
 import { SecretBox } from '../src/lib/crypto.js';
@@ -51,6 +52,12 @@ export function makeClient(overrides: Partial<ClientWithMenu> = {}): ClientWithM
     handoffReply: 'Team will contact you.',
     nonTextReply: 'Please type your question.',
     fallbackReply: 'Our team will get back to you shortly.',
+    crmEnabled: false,
+    crmUrl: null,
+    crmApiTokenEnc: null,
+    crmLeadSourceId: null,
+    crmLeadStatusId: null,
+    crmAssignedStaffId: null,
     createdAt: new Date(),
     updatedAt: new Date(),
     menuItems: menuSeed.menuItems.map((m) => ({ ...m, id: `mi_${m.key}`, clientId: id })),
@@ -97,6 +104,9 @@ export class MemoryStore implements BotStore {
       firstSeenAt: input.now,
       lastSeenAt: input.now,
       lastMessageAt: input.now,
+      crmLeadId: null,
+      crmLeadAt: null,
+      crmError: null,
     };
     this.contacts.push(contact);
     return { ...contact };
@@ -189,6 +199,50 @@ export class FakeEvolution implements EvolutionApi {
     if (this.failWith) throw this.failWith;
     this.webhooks.push({ instance: conn.instance, url, apiKey: conn.apiKey });
     return {};
+  }
+}
+
+/** CRM settings that make the bot push call requests (Perfex ids 2 / 1 / 5). */
+export function crmOn(token = 'crm-token', box: SecretBox = secrets) {
+  return {
+    crmEnabled: true,
+    crmUrl: 'https://crm.example.test',
+    crmApiTokenEnc: box.encrypt(token),
+    crmLeadSourceId: 2,
+    crmLeadStatusId: 1,
+    crmAssignedStaffId: 5,
+  };
+}
+
+/** In-memory Perfex: leads are matched by the last 10 digits of the phone, like the real search. */
+export class FakeCrm implements CrmApi {
+  leads: (NewLead & { id: number; token: string })[] = [];
+  searches: string[] = [];
+  tests: CrmConn[] = [];
+  failWith: Error | null = null;
+  /** Older module versions answer a create without the new id */
+  returnsId = true;
+  private seq = 100;
+
+  async findLeadsByPhone(conn: CrmConn, phoneDigits: string): Promise<FoundLead[]> {
+    if (this.failWith) throw this.failWith;
+    const tail = phoneDigits.replace(/\D/g, '').slice(-10);
+    this.searches.push(tail);
+    return this.leads
+      .filter((l) => l.token === conn.token && l.phonenumber.replace(/\D/g, '').endsWith(tail))
+      .map((l) => ({ id: l.id, name: l.name, phonenumber: l.phonenumber }));
+  }
+
+  async createLead(conn: CrmConn, lead: NewLead): Promise<{ id: number | null }> {
+    if (this.failWith) throw this.failWith;
+    const id = ++this.seq;
+    this.leads.push({ ...lead, id, token: conn.token });
+    return { id: this.returnsId ? id : null };
+  }
+
+  async testConnection(conn: CrmConn): Promise<void> {
+    this.tests.push(conn);
+    if (this.failWith) throw this.failWith;
   }
 }
 

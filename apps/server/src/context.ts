@@ -5,6 +5,8 @@ import { BotProcessor } from './bot/processor.js';
 import { ProviderReplier } from './bot/providers/index.js';
 import { PrismaBotStore } from './bot/store.js';
 import type { AppConfig } from './config.js';
+import { CrmLeads } from './crm/leads.js';
+import { PerfexClient, type CrmApi } from './crm/perfex.js';
 import type { Db } from './db.js';
 import { DryRunEvolutionClient, EvolutionClient, type EvolutionApi } from './evolution/client.js';
 import { EventBus } from './events.js';
@@ -21,6 +23,10 @@ export interface AppContext {
   ai: AiReplier;
   events: EventBus;
   processor: BotProcessor;
+  /** Perfex CRM API (used directly by the "Test CRM" button) */
+  crm: CrmApi;
+  /** Saves customers as CRM leads (call requests, "Save in CRM" in the inbox) */
+  crmLeads: CrmLeads;
 }
 
 export function createContext(config: AppConfig, db: Db, log: Logger): AppContext {
@@ -32,12 +38,16 @@ export function createContext(config: AppConfig, db: Db, log: Logger): AppContex
   // Each client brings its own provider, model and key (set in the dashboard)
   const ai = new ProviderReplier(config.AI_TIMEOUT_MS);
   const events = new EventBus();
+  const store = new PrismaBotStore(db);
+  const crm = new PerfexClient();
+  const crmLeads = new CrmLeads({ crm, secrets, store, events, log: log.child({ mod: 'crm' }) });
   const processor = new BotProcessor({
-    store: new PrismaBotStore(db),
+    store,
     evolution,
     ai,
     secrets,
     events,
+    crmLeads,
     log: log.child({ mod: 'bot' }),
     config: {
       dryRun: config.EVOLUTION_DRY_RUN,
@@ -51,5 +61,5 @@ export function createContext(config: AppConfig, db: Db, log: Logger): AppContex
     },
   });
   const sessions = new SessionService(db, config.PUBLIC_BASE_URL.startsWith('https://'));
-  return { config, db, log, secrets, sessions, evolution, ai, events, processor };
+  return { config, db, log, secrets, sessions, evolution, ai, events, processor, crm, crmLeads };
 }

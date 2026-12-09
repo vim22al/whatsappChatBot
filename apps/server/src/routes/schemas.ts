@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { AI_PROVIDERS } from '../bot/ai.js';
+import { normalizeCrmUrl } from '../crm/perfex.js';
 
 const trimmed = (max: number) => z.string().trim().max(max);
 
@@ -45,6 +46,28 @@ export const AiBaseUrlSchema = z
   .refine((u) => u === '' || /^https?:\/\/[^\s/]+/i.test(u), 'Enter a full URL, e.g. https://openrouter.ai/api/v1')
   .transform((u) => (u === '' ? null : u));
 
+/** Perfex CRM address; a pasted /admin or /api part is removed. Empty -> null. */
+export const CrmUrlSchema = z
+  .string()
+  .trim()
+  .transform((u) => (u === '' ? '' : normalizeCrmUrl(u)))
+  .refine((u) => u === '' || /^https?:\/\/[^\s/]+/i.test(u), 'Enter the CRM address, e.g. https://ai.lyicrm.com')
+  .transform((u) => (u === '' ? null : u));
+
+/** A Perfex record id (lead source, lead status, staff member), as a number or the text of one. Empty -> null. */
+export const CrmIdSchema = z
+  .union([z.number(), z.string().trim()])
+  .nullable()
+  .transform((v, ctx) => {
+    if (v === null || v === '') return null;
+    const n = typeof v === 'number' ? v : Number(v);
+    if (!Number.isInteger(n) || n <= 0 || n > 2_147_483_647) {
+      ctx.addIssue({ code: 'custom', message: 'Enter the id number from Perfex, e.g. 2' });
+      return z.NEVER;
+    }
+    return n;
+  });
+
 const clientFields = {
   name: trimmed(100).min(1, 'Name is required'),
   evolutionUrl: EvolutionUrlSchema,
@@ -61,6 +84,13 @@ const clientFields = {
   isHealthcare: z.boolean().default(false),
   botEnabled: z.boolean().default(true),
   isActive: z.boolean().default(true),
+  crmEnabled: z.boolean().default(false),
+  crmUrl: CrmUrlSchema.nullable().optional(),
+  /** Write-only. Omitted or empty = keep the stored token. */
+  crmApiToken: z.string().trim().max(500).optional(),
+  crmLeadSourceId: CrmIdSchema.optional(),
+  crmLeadStatusId: CrmIdSchema.optional(),
+  crmAssignedStaffId: CrmIdSchema.optional(),
 };
 
 export const ClientCreateSchema = z.object({ ...clientFields, slug: SlugSchema });
@@ -79,6 +109,12 @@ export const ClientUpdateSchema = z
     isHealthcare: z.boolean(),
     botEnabled: z.boolean(),
     isActive: z.boolean(),
+    crmEnabled: z.boolean(),
+    crmUrl: CrmUrlSchema.nullable(),
+    crmApiToken: clientFields.crmApiToken,
+    crmLeadSourceId: CrmIdSchema,
+    crmLeadStatusId: CrmIdSchema,
+    crmAssignedStaffId: CrmIdSchema,
   })
   .partial();
 

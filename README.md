@@ -53,6 +53,8 @@ Code map (`apps/server/src`):
 | `bot/providers/*` | One adapter per provider: Gemini and Claude through their official SDKs, OpenAI, Grok and others through `/chat/completions`. 20 s timeout, last 10 messages |
 | `bot/processor.ts` | Queues, rate limits, pause/takeover, handoff, sending, storing |
 | `evolution/client.ts` | Evolution API calls with retries (sendText, sendPresence, connectionState, webhook/set) |
+| `crm/perfex.ts` | Perfex CRM REST API module: search leads by phone, create a lead, connection test (never retried) |
+| `crm/leads.ts` | Call request → Perfex lead: one lead per phone number, lead text with the recent chat, outcome kept on the contact |
 | `lib/crypto.ts` | AES-256-GCM for stored secrets |
 | `auth/*` | Passwords (argon2id), sessions (httpOnly cookie, only a hash in the DB), role checks |
 | `routes/auth.ts` | Login (rate limited), logout, current user |
@@ -122,7 +124,7 @@ pnpm test
 pnpm typecheck
 ```
 
-Covered: menu matcher, text extraction, filters, `@lid` handling, reply order, dedup, fromMe takeover, handoff, AI fallback, Evolution retries, webhook route, encryption, and the API against a real Postgres (PGlite, in memory): login, rate limit, sessions, roles, clients, Test connection / Set webhook, bot settings, test chat, dashboard files, inbox (filters, search, paging, client isolation), manual replies (queue, pause, failures, refusals), pause / resume, tags, notes, contacts, CSV export, stats and live updates.
+Covered: menu matcher, text extraction, filters, `@lid` handling, reply order, dedup, fromMe takeover, handoff, AI fallback, Evolution retries, webhook route, encryption, and the API against a real Postgres (PGlite, in memory): login, rate limit, sessions, roles, clients, Test connection / Set webhook, bot settings, test chat, dashboard files, inbox (filters, search, paging, client isolation), manual replies (queue, pause, failures, refusals), pause / resume, tags, notes, contacts, CSV export, stats and live updates, and CRM leads (Perfex API answers, settings validation, call request → lead, no duplicates, Save in CRM, errors kept on the chat).
 
 ## Dashboard
 
@@ -155,6 +157,15 @@ Every client answers free questions with its own provider and key, set by a supe
 | Other (OpenAI-compatible) | type it | Needs a **Base URL**: OpenRouter `https://openrouter.ai/api/v1`, DeepSeek `https://api.deepseek.com/v1`, Groq `https://api.groq.com/openai/v1`, a local Ollama `http://host:11434/v1`… |
 
 Any model the provider offers works: type its exact name. Model names change often; if **Test AI** says the model was not found, check the provider's model list. Switching provider needs that provider's key. Without a key the bot still works (menu, handoff) and AI questions get the fallback reply; the dashboard shows a yellow banner until a key is added.
+
+### CRM leads (Perfex)
+
+When a customer asks for a call (a handoff keyword such as *call me*, *call back*, *call karo*), the bot can save them as a lead in the client's Perfex CRM. It needs the **Perfex CRM REST API module** (Themesic), which answers at `<crm>/api/...`.
+
+1. In Perfex: **Setup > API > API Management** → create a token with the **Leads** permissions *get* and *create*. Note the ids of the lead source (for example a "WhatsApp Bot" source under **Setup > Leads > Sources**), the lead status for new leads, and the staff member who gets the leads.
+2. In the dashboard: **Clients → the client → CRM leads**: switch on, CRM address (`https://ai.lyicrm.com`, the `/admin` part is not needed), API token (stored encrypted, never shown again), the three ids. **Save changes**, then **Test CRM**.
+
+What happens on a call request: the customer gets the handoff reply first, then the app searches Perfex for the phone number (last 10 digits). If a lead with that number exists, the chat is linked to it; otherwise a lead is created with the WhatsApp name, `+<number>`, the tag *WhatsApp Bot* and a description with what the customer asked and the recent chat. Emoji are left out of the lead (Perfex tables that are not utf8mb4 refuse them). A slow or broken CRM never holds up the reply: the error is kept on the chat. In the inbox, the contact panel shows **Lead #id** (opens it in Perfex) or **Save in CRM** / **Try again**, which also works for customers who asked for a call in other words.
 
 ### Inbox
 
@@ -311,10 +322,11 @@ docker start $APP
 3. Pehla login banaiye: `docker compose exec app node dist/scripts/create-admin.js` (password wahi poochega, chat ya command me mat likhiye). Phir http://localhost:3000 kholiye.
 4. **Clients** me client ki Evolution API key daaliye, **Test connection** dabaiye (`open` aana chahiye). Usi page ke **AI** section me provider chuniye (Gemini, OpenAI, Claude, Grok ya koi OpenAI-compatible), model aur API key daaliye, **Save changes** ke baad **Test AI** dabaiye. Key encrypted save hoti hai; key na ho to AI wale sawalon par fallback reply jata hai. **Bot settings** me menu, replies aur knowledge base badaliye, **Test chat** me check karke **Save changes** dabaiye.
 5. Local test ke liye `.env` me `EVOLUTION_DRY_RUN=true` rakhiye, phir `pnpm simulate` — har scenario ka result (menu, AI, handoff, fromMe pause, duplicate…) dikhega, WhatsApp pe kuch nahi jayega.
-6. **Inbox** me saari chats live dikhti hain. *Needs human* filter me woh customers hain jinhone insaan se baat karni chahi. Reply likhiye to WhatsApp pe client ke number se jayega aur bot us chat me 30 minute chup rahega. **Pause bot / Resume bot**, tags aur notes bhi wahin hain.
-7. **Contacts** me sab customers ki list aur **Export CSV**; **Stats** me 7 / 30 / 90 din ke numbers aur chart.
-8. Tests: `pnpm test`.
-9. Logs: `docker compose logs -f app`. Koi reply nahi aa raha? Upar "Common errors" table dekhiye.
+6. **CRM leads**: client page par Perfex CRM ka address, API token (Perfex: Setup > API > API Management, Leads "get" + "create" permission) aur lead source / status / staff ki id daaliye, **Save changes** ke baad **Test CRM**. Ab jab customer "call me / call karo" likhega, reply ke baad uska lead CRM me ban jayega (same number ka lead pehle se ho to wahi link hota hai, duplicate nahi banta). Inbox me contact ke paas **Lead #id** link ya **Save in CRM** button dikhega.
+7. **Inbox** me saari chats live dikhti hain. *Needs human* filter me woh customers hain jinhone insaan se baat karni chahi. Reply likhiye to WhatsApp pe client ke number se jayega aur bot us chat me 30 minute chup rahega. **Pause bot / Resume bot**, tags aur notes bhi wahin hain.
+8. **Contacts** me sab customers ki list aur **Export CSV**; **Stats** me 7 / 30 / 90 din ke numbers aur chart.
+9. Tests: `pnpm test`.
+10. Logs: `docker compose logs -f app`. Koi reply nahi aa raha? Upar "Common errors" table dekhiye.
 
 **Server par (Coolify)**
 

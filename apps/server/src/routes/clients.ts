@@ -7,6 +7,7 @@ import { DEFAULT_GREETING_KEYWORDS, DEFAULT_HANDOFF_KEYWORDS } from '../bot/defa
 import { sortMenuItems } from '../bot/engine.js';
 import { runTestChat } from '../bot/test-chat.js';
 import type { AppContext } from '../context.js';
+import { CrmError } from '../crm/perfex.js';
 import { isUniqueViolation, type Client, type MenuItem } from '../db.js';
 import { EvolutionError, type EvolutionConn } from '../evolution/client.js';
 import { audit } from '../lib/audit.js';
@@ -37,6 +38,12 @@ export async function clientRoutes(app: FastifyInstance, ctx: AppContext): Promi
     hasAiKey: c.aiApiKeyEnc !== null,
     isHealthcare: c.isHealthcare,
     botEnabled: c.botEnabled,
+    crmEnabled: c.crmEnabled,
+    crmUrl: c.crmUrl,
+    hasCrmToken: c.crmApiTokenEnc !== null,
+    crmLeadSourceId: c.crmLeadSourceId,
+    crmLeadStatusId: c.crmLeadStatusId,
+    crmAssignedStaffId: c.crmAssignedStaffId,
     webhookUrl: webhookUrl(c),
     createdAt: c.createdAt,
     updatedAt: c.updatedAt,
@@ -105,6 +112,37 @@ export async function clientRoutes(app: FastifyInstance, ctx: AppContext): Promi
     };
   }
 
+  interface CrmBody {
+    crmEnabled?: boolean;
+    crmUrl?: string | null;
+    crmApiToken?: string;
+    crmLeadSourceId?: number | null;
+    crmLeadStatusId?: number | null;
+    crmAssignedStaffId?: number | null;
+  }
+
+  /** CRM settings to store. Switching CRM leads on needs the URL, a token and the three Perfex ids. */
+  function crmData(body: CrmBody, current: Client | null) {
+    const pick = <K extends 'crmUrl' | 'crmLeadSourceId' | 'crmLeadStatusId' | 'crmAssignedStaffId'>(k: K) =>
+      body[k] !== undefined ? body[k] : (current?.[k] ?? null);
+    const data = {
+      crmEnabled: body.crmEnabled ?? current?.crmEnabled ?? false,
+      crmUrl: pick('crmUrl'),
+      crmLeadSourceId: pick('crmLeadSourceId'),
+      crmLeadStatusId: pick('crmLeadStatusId'),
+      crmAssignedStaffId: pick('crmAssignedStaffId'),
+    };
+    if (data.crmEnabled) {
+      const why = 'is needed to save call requests in the CRM';
+      if (!data.crmUrl) throw fieldError('crmUrl', `The CRM address ${why}`);
+      if (!body.crmApiToken && !current?.crmApiTokenEnc) throw fieldError('crmApiToken', `The API token ${why}`);
+      if (!data.crmLeadSourceId) throw fieldError('crmLeadSourceId', `The lead source id ${why}`);
+      if (!data.crmLeadStatusId) throw fieldError('crmLeadStatusId', `The lead status id ${why}`);
+      if (!data.crmAssignedStaffId) throw fieldError('crmAssignedStaffId', `The staff id ${why}`);
+    }
+    return { ...data, ...(body.crmApiToken ? { crmApiTokenEnc: ctx.secrets.encrypt(body.crmApiToken) } : {}) };
+  }
+
   // ---------- Clients (superadmin) ----------
 
   app.get('/api/clients', async (req) => {
@@ -139,6 +177,7 @@ export async function clientRoutes(app: FastifyInstance, ctx: AppContext): Promi
           webhookSecretEnc: ctx.secrets.encrypt(generateWebhookSecret()),
           adminPhone: body.adminPhone ?? null,
           ...aiData(body, null),
+          ...crmData(body, null),
           isHealthcare: body.isHealthcare,
           botEnabled: body.botEnabled,
           isActive: body.isActive,
@@ -160,22 +199,43 @@ export async function clientRoutes(app: FastifyInstance, ctx: AppContext): Promi
     const { id } = parseBody(IdParams, req.params);
     const body = parseBody(ClientUpdateSchema, req.body);
     const current = await loadClient(id);
-    const { apiKey, aiProvider, aiModel, aiApiKey, aiBaseUrl, ...fields } = body;
+    const {
+      apiKey,
+      aiProvider,
+      aiModel,
+      aiApiKey,
+      aiBaseUrl,
+      crmEnabled,
+      crmUrl,
+      crmApiToken,
+      crmLeadSourceId,
+      crmLeadStatusId,
+      crmAssignedStaffId,
+      ...fields
+    } = body;
     const ai = { aiProvider, aiModel, aiApiKey, aiBaseUrl };
     const touchesAi = Object.values(ai).some((v) => v !== undefined);
+    const crm = { crmEnabled, crmUrl, crmApiToken, crmLeadSourceId, crmLeadStatusId, crmAssignedStaffId };
+    const touchesCrm = Object.values(crm).some((v) => v !== undefined);
     const client = await ctx.db.client.update({
       where: { id },
       data: {
         ...fields,
         ...(apiKey ? { evolutionApiKeyEnc: ctx.secrets.encrypt(apiKey) } : {}),
         ...(touchesAi ? aiData(ai, current) : {}),
+        ...(touchesCrm ? crmData(crm, current) : {}),
       },
     });
     await audit(ctx.db, ctx.log, user.id, 'client.update', {
       clientId: id,
-      fields: [...Object.keys(fields), ...(touchesAi ? ['aiProvider', 'aiModel', 'aiBaseUrl'] : [])],
+      fields: [
+        ...Object.keys(fields),
+        ...(touchesAi ? ['aiProvider', 'aiModel', 'aiBaseUrl'] : []),
+        ...(touchesCrm ? ['crmEnabled', 'crmUrl', 'crmLeadSourceId', 'crmLeadStatusId', 'crmAssignedStaffId'] : []),
+      ],
       apiKeyChanged: Boolean(apiKey),
       aiKeyChanged: Boolean(aiApiKey),
+      crmTokenChanged: Boolean(crmApiToken),
     });
     return { client: toDto(client) };
   });
@@ -220,6 +280,27 @@ export async function clientRoutes(app: FastifyInstance, ctx: AppContext): Promi
       const error = ((err as Error).message ?? String(err)).slice(0, 500);
       await audit(ctx.db, ctx.log, user.id, 'client.test_ai', { ...meta, ok: false, error: error.slice(0, 200) });
       return { ok: false, ms, error };
+    }
+  });
+
+  /** A harmless lead search in the client's Perfex CRM with the stored URL and token. */
+  app.post('/api/clients/:id/test-crm', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req) => {
+    const user = requireRole(req, 'superadmin');
+    const { id } = parseBody(IdParams, req.params);
+    const client = await loadClient(id);
+    if (!client.crmUrl) throw new HttpError(400, 'Add the CRM address first');
+    if (!client.crmApiTokenEnc) throw new HttpError(400, 'Add the CRM API token first');
+    const started = Date.now();
+    try {
+      await ctx.crm.testConnection({ baseUrl: client.crmUrl, token: ctx.secrets.decrypt(client.crmApiTokenEnc) });
+      const ms = Date.now() - started;
+      await audit(ctx.db, ctx.log, user.id, 'client.test_crm', { clientId: id, ok: true, ms });
+      return { ok: true, ms };
+    } catch (err) {
+      const status = err instanceof CrmError ? err.status : null;
+      const error = (err as Error).message.slice(0, 500);
+      await audit(ctx.db, ctx.log, user.id, 'client.test_crm', { clientId: id, ok: false, error: error.slice(0, 200) });
+      return { ok: false, status, error };
     }
   });
 

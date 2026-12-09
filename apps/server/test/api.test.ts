@@ -15,9 +15,11 @@ import { BotProcessor } from '../src/bot/processor.js';
 import { PrismaBotStore } from '../src/bot/store.js';
 import { loadConfig } from '../src/config.js';
 import type { AppContext } from '../src/context.js';
+import { CrmLeads } from '../src/crm/leads.js';
+import { CrmError } from '../src/crm/perfex.js';
 import { EventBus } from '../src/events.js';
 import { SecretBox } from '../src/lib/crypto.js';
-import { FakeAi, FakeEvolution, makeClient, n8n, silentLog, testConfig, upsert } from './helpers.js';
+import { FakeAi, FakeCrm, FakeEvolution, makeClient, n8n, silentLog, testConfig, upsert } from './helpers.js';
 import { startTestDb, type TestDb } from './pg.js';
 
 const PASSWORD = 'correct horse battery';
@@ -27,6 +29,7 @@ const secrets = new SecretBox(key);
 let t: TestDb;
 let evo: FakeEvolution;
 let ai: FakeAi;
+let crm: FakeCrm;
 let ctx: AppContext;
 let app: FastifyInstance;
 let hdId: string;
@@ -45,6 +48,9 @@ beforeAll(async () => {
   });
   evo = new FakeEvolution();
   ai = new FakeAi();
+  crm = new FakeCrm();
+  const store = new PrismaBotStore(t.db);
+  const crmLeads = new CrmLeads({ crm, secrets, store, log: silentLog });
   ctx = {
     config,
     db: t.db,
@@ -54,7 +60,9 @@ beforeAll(async () => {
     evolution: evo,
     ai,
     events: new EventBus(),
-    processor: new BotProcessor({ store: new PrismaBotStore(t.db), evolution: evo, ai, secrets, log: silentLog, config: testConfig }),
+    processor: new BotProcessor({ store, evolution: evo, ai, secrets, crmLeads, log: silentLog, config: testConfig }),
+    crm,
+    crmLeads,
   };
 
   const hd = makeClient();
@@ -314,6 +322,68 @@ describe('clients (superadmin)', () => {
     expect((await (await as('hd-admin@avp.test'))('POST', `/api/clients/${hdId}/test-ai`)).statusCode).toBe(403);
     const audits = await t.db.auditLog.findMany({ where: { action: 'client.test_ai' } });
     expect(JSON.stringify(audits)).not.toContain('ai-key-hd');
+  });
+
+  it('CRM settings: switching on needs the address, token and ids; the token is write-only', async () => {
+    const req = await as('boss@avp.test');
+    const base = { name: 'CRM Co', slug: 'crm-co', evolutionUrl: 'https://evo.example.test', instanceName: 'crm' };
+    let res = await req('POST', '/api/clients', { ...base, crmEnabled: true, crmUrl: 'https://ai.lyicrm.com/admin/' });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().details).toEqual([{ path: 'crmApiToken', message: expect.stringMatching(/API token/) }]);
+    res = await req('POST', '/api/clients', base);
+    expect(res.statusCode).toBe(201);
+    const id = res.json().client.id as string;
+    expect(res.json().client).toMatchObject({ crmEnabled: false, crmUrl: null, hasCrmToken: false, crmLeadSourceId: null });
+
+    res = await req('PATCH', `/api/clients/${id}`, { crmEnabled: true });
+    expect(res.json().details[0].path).toBe('crmUrl');
+    res = await req('PATCH', `/api/clients/${id}`, { crmUrl: 'ai.lyicrm.com' });
+    expect(res.json().details[0]).toMatchObject({ path: 'crmUrl', message: expect.stringMatching(/CRM address/) });
+    const full = {
+      crmEnabled: true,
+      crmUrl: 'https://ai.lyicrm.com/admin/',
+      crmApiToken: 'perfex-token-123',
+      crmLeadSourceId: '2',
+      crmLeadStatusId: 1,
+      crmAssignedStaffId: 'five',
+    };
+    res = await req('PATCH', `/api/clients/${id}`, full);
+    expect(res.json().details[0]).toMatchObject({ path: 'crmAssignedStaffId', message: expect.stringMatching(/id number/) });
+    res = await req('PATCH', `/api/clients/${id}`, { ...full, crmAssignedStaffId: ' 5 ' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().client).toMatchObject({
+      crmEnabled: true,
+      crmUrl: 'https://ai.lyicrm.com',
+      hasCrmToken: true,
+      crmLeadSourceId: 2,
+      crmLeadStatusId: 1,
+      crmAssignedStaffId: 5,
+    });
+    expect(res.body).not.toContain('perfex-token-123');
+    const row = await t.db.client.findUniqueOrThrow({ where: { id } });
+    expect(secrets.decrypt(row.crmApiTokenEnc!)).toBe('perfex-token-123');
+
+    // Empty token keeps the saved one; switching off keeps the settings; ids can be cleared only when off
+    res = await req('PATCH', `/api/clients/${id}`, { crmEnabled: false, crmApiToken: '' });
+    expect(res.json().client).toMatchObject({ crmEnabled: false, hasCrmToken: true, crmLeadSourceId: 2 });
+    expect((await req('PATCH', `/api/clients/${id}`, { crmEnabled: true, crmLeadSourceId: null })).statusCode).toBe(400);
+    expect((await req('PATCH', `/api/clients/${id}`, { crmEnabled: true })).statusCode).toBe(200);
+
+    // Test CRM uses the stored address and token
+    expect((await req('POST', `/api/clients/${id}/test-crm`)).json()).toMatchObject({ ok: true });
+    expect(crm.tests.at(-1)).toEqual({ baseUrl: 'https://ai.lyicrm.com', token: 'perfex-token-123' });
+    crm.failWith = new CrmError('Token is not valid.: check the API token (Perfex: Setup > API > API Management)', 404);
+    expect((await req('POST', `/api/clients/${id}/test-crm`)).json()).toEqual({
+      ok: false,
+      status: 404,
+      error: expect.stringMatching(/API Management/),
+    });
+    crm.failWith = null;
+    expect((await req('POST', `/api/clients/${otherId}/test-crm`)).statusCode).toBe(400);
+    expect((await (await as('hd-admin@avp.test'))('POST', `/api/clients/${hdId}/test-crm`)).statusCode).toBe(403);
+    const audits = await t.db.auditLog.findMany({ where: { action: { in: ['client.update', 'client.test_crm'] } } });
+    expect(audits.some((a) => a.action === 'client.test_crm')).toBe(true);
+    expect(JSON.stringify(audits)).not.toContain('perfex-token-123');
   });
 
   it('test connection reports the instance state or the Evolution error', async () => {
