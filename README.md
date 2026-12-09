@@ -126,7 +126,7 @@ pnpm test
 pnpm typecheck
 ```
 
-Covered: menu matcher, text extraction, filters, `@lid` handling, reply order, dedup, fromMe takeover, handoff, AI fallback, Evolution retries, webhook route, encryption, and the API against a real Postgres (PGlite, in memory): login, rate limit, sessions, roles, clients, Test connection / Set webhook, bot settings, test chat, dashboard files, inbox (filters, search, paging, client isolation), manual replies (queue, pause, failures, refusals), pause / resume, tags, notes, contacts, CSV export, stats and live updates, and CRM leads (Perfex API answers, settings validation, call request → lead, no duplicates, Save in CRM, errors kept on the chat), and call-back details (question, answer read into details, lead with company and problem, unanswered requests saved by the sweep, test chat).
+Covered: menu matcher, text extraction, filters, `@lid` handling, reply order, dedup, fromMe takeover, handoff, AI fallback, one AI retry when the provider is busy, Evolution retries, webhook route, encryption, and the API against a real Postgres (PGlite, in memory): login, rate limit, sessions, roles, clients, Test connection / Set webhook, bot settings, test chat, dashboard files, inbox (filters, search, paging, client isolation), manual replies (queue, pause, failures, refusals), pause / resume, tags, notes, contacts, CSV export, stats and live updates, and CRM leads (Perfex API answers, settings validation, call request → lead, no duplicates, Save in CRM, errors kept on the chat), and call-back details (question, answer read into details, lead with company and problem, unanswered requests saved by the sweep, test chat).
 
 ## Dashboard
 
@@ -303,6 +303,7 @@ docker start $APP
 | No replies at all | Webhook not set on the instance, or `MESSAGES_UPSERT` not in its events, or wrong secret in the URL (app log shows `webhook rejected`) |
 | Replies are `[dry-run]` in the log | `EVOLUTION_DRY_RUN=true` |
 | Every AI answer is the fallback | No AI key saved for that client (yellow banner), a wrong key, no credit, or a retired model name. **Clients → the client → AI → Test AI** shows the provider's error; the `AI error` log line and the message in the inbox show it too |
+| Some AI answers are the fallback, with `(tried twice)` in the error | The provider was busy or rate-limited (e.g. Gemini `503 UNAVAILABLE` "high demand", `429`) on both tries: the bot already waits 1.5 s and tries once more within `AI_TIMEOUT_MS`. Usually passes in minutes; if it keeps happening, pick a less busy model or another provider |
 | **Test AI** says `504 DEADLINE_EXCEEDED` | The model took longer than `AI_TIMEOUT_MS` (20 s) even to start answering. Pick a faster model, e.g. `gemini-3.5-flash-lite`, save, test again |
 | `Evolution API key is not set for this client` | Add the key: **Clients → Edit → API key** |
 | Login says "Too many attempts" | 10 wrong tries in 15 minutes for that email. Wait 15 minutes |

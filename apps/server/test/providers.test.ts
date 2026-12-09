@@ -4,7 +4,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AiRequest } from '../src/bot/ai.js';
-import { ProviderReplier } from '../src/bot/providers/index.js';
+import { isTransientAiError, ProviderReplier } from '../src/bot/providers/index.js';
 
 interface Captured {
   url: string;
@@ -176,5 +176,91 @@ describe('before any request', () => {
       replier.generate({ ...base, provider: 'openai', model: 'gpt-6-luna', history: [{ role: 'model', text: 'hi' }] }),
     ).rejects.toThrow('No customer message');
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe('one retry when the provider is busy', () => {
+  const quick = new ProviderReplier(2_000, { retryDelayMs: 10, minAttemptMs: 100 });
+  const geminiBusy = {
+    status: 503,
+    json: { error: { code: 503, message: 'This model is currently experiencing high demand.', status: 'UNAVAILABLE' } },
+  };
+  const geminiAnswer = { json: { candidates: [{ content: { role: 'model', parts: [{ text: 'Steps: open Doctors' }] }, finishReason: 'STOP' }] } };
+
+  it('Gemini 503 "high demand", then an answer -> the answer', async () => {
+    let n = 0;
+    const calls = fakeFetch(() => (n++ === 0 ? geminiBusy : geminiAnswer));
+    expect(await quick.generate({ ...base, provider: 'gemini', model: 'gemini-3.5-flash-lite' })).toBe('Steps: open Doctors');
+    expect(calls).toHaveLength(2);
+  });
+
+  it('busy twice -> the error, marked as tried twice', async () => {
+    const calls = fakeFetch(() => ({ status: 503, json: { error: { message: 'Service unavailable' } } }));
+    await expect(quick.generate({ ...base, provider: 'openai', model: 'gpt-6-luna' })).rejects.toThrow(
+      'OpenAI 503: Service unavailable (tried twice)',
+    );
+    expect(calls).toHaveLength(2);
+  });
+
+  it('Anthropic overloaded (529) and rate limits (429) are retried, without the SDK retrying as well', async () => {
+    let n = 0;
+    const calls = fakeFetch(() =>
+      n++ === 0
+        ? { status: 529, json: { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } } }
+        : {
+            json: {
+              id: 'msg_1',
+              type: 'message',
+              role: 'assistant',
+              model: 'claude-haiku-5-5',
+              content: [{ type: 'text', text: 'Hello' }],
+              stop_reason: 'end_turn',
+              stop_sequence: null,
+              usage: { input_tokens: 1, output_tokens: 1 },
+            },
+          },
+    );
+    expect(await quick.generate({ ...base, provider: 'anthropic', model: 'claude-haiku-5-5' })).toBe('Hello');
+    expect(calls).toHaveLength(2);
+
+    const limited = fakeFetch(() => ({ status: 429, json: { type: 'error', error: { type: 'rate_limit_error', message: 'slow down' } } }));
+    await expect(quick.generate({ ...base, provider: 'anthropic', model: 'claude-haiku-5-5' })).rejects.toThrow(/429.*tried twice/);
+    expect(limited).toHaveLength(2);
+  });
+
+  it('a bad key, an unknown model or an empty answer is not retried', async () => {
+    const bad = fakeFetch(() => ({ status: 401, json: { error: { message: 'Incorrect API key provided.' } } }));
+    await expect(quick.generate({ ...base, provider: 'openai', model: 'gpt-6-luna' })).rejects.toThrow('OpenAI 401');
+    expect(bad).toHaveLength(1);
+    const missing = fakeFetch(() => ({ status: 404, json: { error: { code: 404, message: 'model not found', status: 'NOT_FOUND' } } }));
+    await expect(quick.generate({ ...base, provider: 'gemini', model: 'gemini-0' })).rejects.toThrow();
+    expect(missing).toHaveLength(1);
+    const empty = fakeFetch(() => ({ json: { choices: [{ message: { content: '' }, finish_reason: 'length' }] } }));
+    await expect(quick.generate({ ...base, provider: 'xai', model: 'grok-4.3' })).rejects.toThrow(/finish_reason/);
+    expect(empty).toHaveLength(1);
+  });
+
+  it('no second try when the overall timeout would not leave enough time', async () => {
+    const calls = fakeFetch(() => geminiBusy);
+    const tight = new ProviderReplier(2_000, { retryDelayMs: 10, minAttemptMs: 5_000 });
+    await expect(tight.generate({ ...base, provider: 'gemini', model: 'gemini-3.5-flash-lite' })).rejects.toThrow(/high demand/);
+    expect(calls).toHaveLength(1);
+  });
+});
+
+describe('isTransientAiError', () => {
+  it.each([
+    [{ status: 503 }, true],
+    [{ status: 400 }, false],
+    [new Error('OpenAI 429: Rate limit reached'), true],
+    [new Error('xAI (Grok) 502: Bad gateway'), true],
+    [new Error('Other (OpenAI-compatible) 500: oops'), true],
+    [new Error('Anthropic 404: model "x" not found'), false],
+    [new Error('{"error":{"code":503,"message":"high demand","status":"UNAVAILABLE"}}'), true],
+    [new Error('fetch failed'), true],
+    [new Error('Empty AI response (finish_reason: length)'), false],
+    [new Error('AI timeout after 20000 ms'), false],
+  ])('%s -> %s', (err, want) => {
+    expect(isTransientAiError(err)).toBe(want);
   });
 });

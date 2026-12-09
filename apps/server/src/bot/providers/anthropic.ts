@@ -11,7 +11,8 @@ function supportsEffort(model: string): boolean {
  * Low effort keeps WhatsApp replies quick; thinking tokens count against max_tokens.
  */
 export async function anthropicGenerate({ req, turns, signal, timeoutMs }: ProviderCall): Promise<string> {
-  const client = new Anthropic({ apiKey: req.apiKey, timeout: timeoutMs, maxRetries: 1 });
+  // No SDK retries: ProviderReplier retries busy / rate-limited providers once, the same way for all of them
+  const client = new Anthropic({ apiKey: req.apiKey, timeout: timeoutMs, maxRetries: 0 });
   try {
     const res = await client.messages.create(
       {
