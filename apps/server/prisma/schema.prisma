@@ -77,6 +77,9 @@ model Client {
   handoffReply       String   @default("")
   nonTextReply       String   @default("")
   fallbackReply      String   @default("")
+  /// Asked when a customer requests a call, before the handoff reply: the bot waits for one message
+  /// with their details (name, company / hospital, problem). Empty = hand off at once.
+  callbackAskReply   String   @default("")
   /// Perfex CRM (REST API module): a call request becomes a lead. Off until set up in the dashboard.
   crmEnabled         Boolean  @default(false)
   /// Base URL of the Perfex CRM, e.g. https://ai.lyicrm.com (the API lives at /api/...)
@@ -127,6 +130,8 @@ model Contact {
   lastSeenAt     DateTime  @default(now())
   /// Last message in either direction (inbox ordering)
   lastMessageAt  DateTime  @default(now())
+  /// Set while the bot waits for the customer's call-back details; cleared when the request is saved
+  callbackAskedAt DateTime?
   /// Perfex lead id of this customer, set when a call request was saved in (or found in) the CRM
   crmLeadId      Int?
   /// When the app last tried to save this customer in the CRM

@@ -1,6 +1,7 @@
 import type { Logger } from 'pino';
 import { SessionService } from './auth/session.js';
 import type { AiReplier } from './bot/ai.js';
+import { CALLBACK_WAIT_MS } from './bot/callback.js';
 import { BotProcessor } from './bot/processor.js';
 import { ProviderReplier } from './bot/providers/index.js';
 import { PrismaBotStore } from './bot/store.js';
@@ -53,6 +54,7 @@ export function createContext(config: AppConfig, db: Db, log: Logger): AppContex
       dryRun: config.EVOLUTION_DRY_RUN,
       humanTakeoverPauseMs: config.HUMAN_TAKEOVER_PAUSE_MINUTES * 60_000,
       handoffPauseMs: config.HANDOFF_PAUSE_HOURS * 3_600_000,
+      callbackWaitMs: CALLBACK_WAIT_MS,
       contactReplyGapMs: config.CONTACT_REPLY_GAP_MS,
       instanceRateLimitPerMinute: config.INSTANCE_RATE_LIMIT_PER_MINUTE,
       typingDelayMs: config.TYPING_DELAY_MS,

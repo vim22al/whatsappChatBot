@@ -19,6 +19,8 @@ export function senderLabel(m: Pick<MessageDto, 'direction' | 'source' | 'kind'>
       return 'Bot · fallback';
     case 'handoff':
       return 'Bot · handoff';
+    case 'callback_ask':
+      return 'Bot · call-back question';
     case 'non_text':
       return 'Bot · please type';
     default:

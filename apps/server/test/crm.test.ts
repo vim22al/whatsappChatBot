@@ -29,6 +29,7 @@ const lead: NewLead = {
   source: 2,
   status: 1,
   assigned: 5,
+  company: '',
   description: 'Call request',
   tags: CRM_LEAD_TAG,
 };

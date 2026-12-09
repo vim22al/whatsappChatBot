@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pino } from 'pino';
 import type { AiReplier, AiRequest } from '../src/bot/ai.js';
+import { CALLBACK_EXTRACT_PROMPT } from '../src/bot/callback.js';
 import type { BotConfig, ClientWithMenu } from '../src/bot/processor.js';
 import type { BotStore, ContactPatch, NewMessage, Status } from '../src/bot/store.js';
 import type { CrmApi, CrmConn, FoundLead, NewLead } from '../src/crm/perfex.js';
@@ -50,6 +51,7 @@ export function makeClient(overrides: Partial<ClientWithMenu> = {}): ClientWithM
     greetingKeywords: menuSeed.greetingKeywords,
     handoffKeywords: ['agent', 'human', 'call me', 'baat karni hai'],
     handoffReply: 'Team will contact you.',
+    callbackAskReply: '',
     nonTextReply: 'Please type your question.',
     fallbackReply: 'Our team will get back to you shortly.',
     crmEnabled: false,
@@ -69,6 +71,7 @@ export const testConfig: BotConfig = {
   dryRun: false,
   humanTakeoverPauseMs: 30 * 60_000,
   handoffPauseMs: 24 * 3_600_000,
+  callbackWaitMs: 30 * 60_000,
   contactReplyGapMs: 0,
   instanceRateLimitPerMinute: 1000,
   typingDelayMs: 1,
@@ -104,6 +107,7 @@ export class MemoryStore implements BotStore {
       firstSeenAt: input.now,
       lastSeenAt: input.now,
       lastMessageAt: input.now,
+      callbackAskedAt: null,
       crmLeadId: null,
       crmLeadAt: null,
       crmError: null,
@@ -166,6 +170,11 @@ export class MemoryStore implements BotStore {
     if (!c) throw new Error('contact not found');
     Object.assign(c, patch);
     return { ...c };
+  }
+
+  async findContact(id: string): Promise<Contact | null> {
+    const c = this.contacts.find((x) => x.id === id);
+    return c ? { ...c } : null;
   }
 
   outgoing(): Message[] {
@@ -249,12 +258,19 @@ export class FakeCrm implements CrmApi {
 export class FakeAi implements AiReplier {
   calls: AiRequest[] = [];
   reply = 'AI answer';
+  /** Answer to the call-back details question (the extraction prompt), as the model would send it */
+  detailsReply = '{"name": null, "organization": null, "problem": null}';
   failWith: Error | null = null;
 
   async generate(req: AiRequest): Promise<string> {
     this.calls.push(req);
     if (this.failWith) throw this.failWith;
-    return this.reply;
+    return req.systemPrompt === CALLBACK_EXTRACT_PROMPT ? this.detailsReply : this.reply;
+  }
+
+  /** Calls made to answer customers (without the call-back details extraction) */
+  replyCalls(): AiRequest[] {
+    return this.calls.filter((c) => c.systemPrompt !== CALLBACK_EXTRACT_PROMPT);
   }
 }
 

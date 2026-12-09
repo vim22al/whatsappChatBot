@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import { CALLBACK_EXTRACT_PROMPT } from '../src/bot/callback.js';
 import { parseWebhook, type IncomingMessage } from '../src/bot/extract.js';
 import { BotProcessor, type BotConfig } from '../src/bot/processor.js';
 import { CrmLeads } from '../src/crm/leads.js';
@@ -207,6 +208,138 @@ describe('CRM leads (call requests)', () => {
     await p.processMessage(client, msgOf(upsert({ text: 'OPD timing?' })));
     expect(crm.leads).toHaveLength(0);
     expect(crm.searches).toHaveLength(0);
+  });
+});
+
+describe('call-back details (the client set a call-back question)', () => {
+  const ASK = 'Zaroor! Ek message mein bhejein: naam, hospital ka naam aur problem.';
+  const ADMIN = '919876543210@s.whatsapp.net';
+  let crm: FakeCrm;
+  const processor = () => {
+    crm = new FakeCrm();
+    const crmLeads = new CrmLeads({ crm, secrets, store, log: silentLog, now: () => clock });
+    return new BotProcessor({ store, evolution: evo, ai, secrets, crmLeads, log: silentLog, config: testConfig, now: () => clock });
+  };
+  const client = () => makeClient({ ...crmOn(), callbackAskReply: ASK, adminPhone: '919876543210' });
+
+  it('call request -> the question; the answer -> handoff reply, admin alert and a lead with the details', async () => {
+    const p = processor();
+    const c = client();
+    ai.detailsReply = '```json\n{"name": "Vimal Patel", "hospital": "City Hospital", "problem": "Doctor ka OPD time galat dikh raha hai"}\n```';
+
+    const asked = await p.processMessage(c, msgOf(upsert({ text: 'please call me' })));
+    expect(asked).toMatchObject({ action: 'replied', decision: 'callback_ask', kind: 'callback_ask', status: 'sent', text: ASK });
+    expect(evo.sent.map((s) => s.text)).toEqual([ASK]);
+    expect(store.contacts[0]).toMatchObject({ callbackAskedAt: clock, needsHuman: false, botPausedUntil: null });
+    expect(crm.leads).toHaveLength(0);
+
+    const answer = 'Vimal Patel, City Hospital. Doctor ka OPD time galat dikh raha hai';
+    const out = await p.processMessage(c, msgOf(upsert({ text: answer })));
+    expect(out).toMatchObject({ action: 'replied', decision: 'callback_details', kind: 'handoff', status: 'sent', text: 'Team will contact you.' });
+    expect(evo.sent.map((s) => s.jid)).toEqual(['919999999999@s.whatsapp.net', '919999999999@s.whatsapp.net', ADMIN]);
+    expect(evo.sent[1]!.text).toBe('Team will contact you.');
+    expect(evo.sent[2]!.text).toBe(
+      '🔔 *Call back request* — Humara Doctor\nCustomer: Ramesh (+919999999999)\nName: Vimal Patel\nHospital / company: City Hospital\nProblem: Doctor ka OPD time galat dikh raha hai',
+    );
+    expect(store.contacts[0]).toMatchObject({
+      callbackAskedAt: null,
+      needsHuman: true,
+      botPausedUntil: new Date(clock.getTime() + testConfig.handoffPauseMs),
+      crmLeadId: 101,
+      crmError: null,
+    });
+
+    // The details were read by the client's own AI, from the answer only; no AI reply was written
+    const read = ai.calls.find((x) => x.systemPrompt === CALLBACK_EXTRACT_PROMPT)!;
+    expect(read).toMatchObject({ provider: 'gemini', apiKey: 'test-ai-key', history: [{ role: 'user', text: answer }] });
+    expect(ai.replyCalls()).toHaveLength(0);
+
+    expect(crm.leads).toHaveLength(1);
+    expect(crm.leads[0]).toMatchObject({ name: 'Vimal Patel', company: 'City Hospital', phonenumber: '+919999999999', source: 2 });
+    const d = crm.leads[0]!.description;
+    expect(d).toContain('Call back request on WhatsApp (Humara Doctor bot).\nName: Vimal Patel\nHospital / company: City Hospital');
+    expect(d).toContain('Problem: Doctor ka OPD time galat dikh raha hai');
+    expect(d).toContain(`Customer's answer: "${answer}"`);
+    expect(d).toContain('WhatsApp: Ramesh, +919999999999');
+    expect(d).toContain(`Bot: ${ASK}`);
+  });
+
+  it('every call-back request gets its own lead, even when the CRM has the number', async () => {
+    const p = processor();
+    const c = client();
+    crm.leads.push({ id: 7, token: 'crm-token', name: 'Old lead', phonenumber: '+91 99999 99999' } as (typeof crm.leads)[number]);
+    await p.processMessage(c, msgOf(upsert({ text: 'call me' })));
+    await p.processMessage(c, msgOf(upsert({ text: 'Ramesh, Apollo Clinic, login nahi ho raha' })));
+    expect(crm.leads.map((l) => l.id)).toEqual([7, 101]);
+    expect(store.contacts[0]!.crmLeadId).toBe(101);
+  });
+
+  it('the answer may contain a call keyword, and greetings or menu numbers sent meanwhile are answered as usual', async () => {
+    const p = processor();
+    const c = client();
+    await p.processMessage(c, msgOf(upsert({ text: 'agent' })));
+    expect(await p.processMessage(c, msgOf(upsert({ text: 'hi' })))).toMatchObject({ kind: 'welcome' });
+    expect(await p.processMessage(c, msgOf(upsert({ text: '3' })))).toMatchObject({ kind: 'menu_item' });
+    expect(store.contacts[0]!.callbackAskedAt).toEqual(clock);
+
+    const out = await p.processMessage(c, msgOf(upsert({ text: 'Sita, Sunrise Hospital, please call me back' })));
+    expect(out).toMatchObject({ decision: 'callback_details' });
+    expect(ai.calls.at(-1)!.history).toEqual([{ role: 'user', text: 'Sita, Sunrise Hospital, please call me back' }]);
+  });
+
+  it('details the AI cannot read -> the lead keeps the answer as it was written', async () => {
+    const p = processor();
+    const c = client();
+    ai.detailsReply = 'Sorry, I cannot help with that.';
+    await p.processMessage(c, msgOf(upsert({ text: 'call me' })));
+    await p.processMessage(c, msgOf(upsert({ text: 'mera naam Gita, clinic Shanti' })));
+    expect(crm.leads[0]).toMatchObject({ name: 'Ramesh', company: '' });
+    expect(crm.leads[0]!.description).toContain(`Customer's answer: "mera naam Gita, clinic Shanti"`);
+    expect(evo.sent.at(-1)!.text).toContain('Message: "mera naam Gita, clinic Shanti"');
+  });
+
+  it('no answer -> after the wait the request is saved without details and nothing is sent to the customer', async () => {
+    const p = processor();
+    const c = client();
+    await p.processMessage(c, msgOf(upsert({ text: 'call me' })));
+    const contact = store.contacts[0]!;
+
+    clock = new Date(clock.getTime() + testConfig.callbackWaitMs - 60_000);
+    expect(await p.expireCallback(c, contact)).toBe(false);
+    expect(crm.leads).toHaveLength(0);
+
+    clock = new Date(clock.getTime() + 2 * 60_000);
+    expect(await p.expireCallback(c, contact)).toBe(true);
+    expect(evo.sent.map((s) => s.jid)).toEqual(['919999999999@s.whatsapp.net', ADMIN]);
+    expect(evo.sent[1]!.text).toContain('No details sent.');
+    expect(store.contacts[0]).toMatchObject({ callbackAskedAt: null, needsHuman: true, botPausedUntil: null, crmLeadId: 101 });
+    expect(crm.leads[0]!.description).toContain('The customer did not send their details.');
+    expect(ai.calls).toHaveLength(0);
+
+    // Already saved: a second sweep does nothing
+    expect(await p.expireCallback(c, contact)).toBe(false);
+    expect(crm.leads).toHaveLength(1);
+  });
+
+  it('an answered request is not saved again by the sweep', async () => {
+    const p = processor();
+    const c = client();
+    await p.processMessage(c, msgOf(upsert({ text: 'call me' })));
+    await p.processMessage(c, msgOf(upsert({ text: 'Ramesh, City Hospital, OPD' })));
+    clock = new Date(clock.getTime() + testConfig.callbackWaitMs + 60_000);
+    expect(await p.expireCallback(c, store.contacts[0]!)).toBe(false);
+    expect(crm.leads).toHaveLength(1);
+  });
+
+  it('CRM off -> the details still reach the admin and the chat is handed over', async () => {
+    const p = processor();
+    const c = makeClient({ callbackAskReply: ASK, adminPhone: '919876543210' });
+    ai.detailsReply = '{"name": "Ramesh", "organization": null, "problem": "Billing"}';
+    await p.processMessage(c, msgOf(upsert({ text: 'call me' })));
+    await p.processMessage(c, msgOf(upsert({ text: 'Ramesh, billing issue' })));
+    expect(crm.leads).toHaveLength(0);
+    expect(evo.sent.at(-1)!.text).toContain('Name: Ramesh\nProblem: Billing');
+    expect(store.contacts[0]).toMatchObject({ needsHuman: true, callbackAskedAt: null });
   });
 });
 

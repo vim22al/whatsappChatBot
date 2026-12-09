@@ -19,6 +19,7 @@ const KIND_LABEL: Record<TestChatKind, string> = {
   welcome: 'Welcome menu',
   menu_item: 'Menu reply',
   handoff: 'Handoff to human',
+  callback_ask: 'Call-back question',
   ai: 'AI',
   ai_fallback: 'Fallback reply',
 };

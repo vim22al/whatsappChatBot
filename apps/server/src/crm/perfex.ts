@@ -20,6 +20,8 @@ export interface NewLead {
   source: number;
   status: number;
   assigned: number;
+  /** Perfex "Company" field: the customer's hospital / clinic / company; empty when unknown */
+  company: string;
   description: string;
   /** Comma-separated Perfex tags */
   tags: string;
@@ -179,6 +181,7 @@ export class PerfexClient implements CrmApi {
       assigned: String(lead.assigned),
       description: lead.description,
       tags: lead.tags,
+      ...(lead.company ? { company: lead.company } : {}),
     });
     const body = (res.body ?? {}) as Record<string, unknown>;
     if (isFailure(res.ok, res.body)) this.fail(res.status, res.body);

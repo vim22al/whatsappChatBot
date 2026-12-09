@@ -132,6 +132,8 @@ export const BotSettingsSchema = z.object({
   greetingKeywords: z.array(Keyword).max(50),
   handoffKeywords: z.array(Keyword).max(50),
   handoffReply: z.string().max(2000),
+  // Optional: a dashboard tab opened before this field existed must not clear it on save
+  callbackAskReply: z.string().max(2000).optional(),
   nonTextReply: z.string().max(2000),
   fallbackReply: z.string().max(2000),
   systemPrompt: z.string().max(10_000),

@@ -4,7 +4,7 @@ import { decideReply, renderWelcomeMenu, type ContactState } from '../src/bot/en
 import { makeClient, n8n } from './helpers.js';
 
 const now = new Date('2026-12-05T10:15:00Z');
-const active: ContactState = { botPausedUntil: null, awaitingText: false };
+const active: ContactState = { botPausedUntil: null, awaitingText: false, callbackAskedAt: null };
 
 function decide(text: string | null, opts: { client?: ReturnType<typeof makeClient>; contact?: Partial<ContactState> } = {}) {
   return decideReply({ text, settings: opts.client ?? makeClient(), contact: { ...active, ...opts.contact }, now });
@@ -91,5 +91,27 @@ describe('reply order', () => {
 
   it('empty greeting list falls back to the default greetings', () => {
     expect(decide('hello', { client: makeClient({ greetingKeywords: [] }) })).toMatchObject({ kind: 'welcome' });
+  });
+});
+
+describe('call-back question', () => {
+  const ask = makeClient({ callbackAskReply: '  Naam, hospital aur problem bhejein.  ' });
+  const waiting = { callbackAskedAt: new Date(now.getTime() - 60_000) };
+
+  it('a call keyword asks for the details when the client set the question, and hands off at once when not', () => {
+    expect(decide('please call me', { client: ask })).toEqual({ type: 'callback_ask', text: 'Naam, hospital aur problem bhejein.' });
+    expect(decide('please call me', { client: makeClient({ callbackAskReply: '   ' }) })).toMatchObject({ type: 'handoff' });
+  });
+
+  it('while waiting, free text is the details (even with a call keyword in it)', () => {
+    expect(decide('Vimal, City Hospital, OPD time', { client: ask, contact: waiting })).toEqual({ type: 'callback_details' });
+    expect(decide('Vimal, please call me', { client: ask, contact: waiting })).toEqual({ type: 'callback_details' });
+  });
+
+  it('while waiting, greetings and menu numbers are answered by the menu; a pause still wins', () => {
+    expect(decide('hi', { client: ask, contact: waiting })).toMatchObject({ kind: 'welcome' });
+    expect(decide('2', { client: ask, contact: waiting })).toMatchObject({ kind: 'menu_item' });
+    const paused = { ...waiting, botPausedUntil: new Date(now.getTime() + 60_000) };
+    expect(decide('Vimal, City Hospital', { client: ask, contact: paused })).toEqual({ type: 'ignore', reason: 'paused' });
   });
 });

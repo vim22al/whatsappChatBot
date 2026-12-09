@@ -77,6 +77,8 @@ export interface BotSettings {
   greetingKeywords: string[];
   handoffKeywords: string[];
   handoffReply: string;
+  /** Empty: a call request is handed off at once, without asking for details */
+  callbackAskReply: string;
   nonTextReply: string;
   fallbackReply: string;
   systemPrompt: string;
@@ -94,7 +96,7 @@ export interface BotDto {
   settings: BotSettings;
 }
 
-export type TestChatKind = 'welcome' | 'menu_item' | 'handoff' | 'ai' | 'ai_fallback';
+export type TestChatKind = 'welcome' | 'menu_item' | 'handoff' | 'callback_ask' | 'ai' | 'ai_fallback';
 
 export interface TestChatResult {
   reply: string;

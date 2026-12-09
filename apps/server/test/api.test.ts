@@ -11,6 +11,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
 import { hashPassword } from '../src/auth/password.js';
 import { SessionService } from '../src/auth/session.js';
+import { sweepCallbacks } from '../src/bot/callback-sweeper.js';
 import { BotProcessor } from '../src/bot/processor.js';
 import { PrismaBotStore } from '../src/bot/store.js';
 import { loadConfig } from '../src/config.js';
@@ -468,10 +469,36 @@ describe('test chat (same logic, nothing sent, nothing stored)', () => {
     expect(await t.db.message.count()).toBe(before);
   });
 
+  it('call-back question, then the answer read into details', async () => {
+    const ask = 'Naam, hospital aur problem bhejein.';
+    expect(await chat('please call me', { callbackAskReply: ask })).toMatchObject({ kind: 'callback_ask', reply: ask, note: /30 minutes/ });
+    ai.detailsReply = '{"name": "Vimal", "organization": "City Hospital", "problem": "OPD time"}';
+    const history = [
+      { role: 'customer', text: 'please call me' },
+      { role: 'bot', text: ask },
+    ];
+    const res = await chat('Vimal, City Hospital, OPD time', { callbackAskReply: ask }, history);
+    expect(res).toMatchObject({ kind: 'handoff', reply: 'Team will contact you.' });
+    expect(res.note).toContain('Name: Vimal · Hospital / company: City Hospital · Problem: OPD time');
+    // Without the question the same message is just a question for the AI
+    ai.reply = 'AI answer';
+    expect(await chat('Vimal, City Hospital, OPD time', { callbackAskReply: '' }, history)).toMatchObject({ kind: 'ai' });
+  });
+
   it('uses the unsaved draft (knowledge base and keywords)', async () => {
     await chat('what is new?', { knowledgeBase: 'DRAFT KB TEXT' });
     expect(ai.calls.at(-1)!.systemPrompt).toContain('DRAFT KB TEXT');
     expect(await chat('yo', { greetingKeywords: ['yo'] })).toMatchObject({ kind: 'welcome' });
+  });
+
+  it('the call-back question is saved, and kept when a dashboard tab without the field saves', async () => {
+    const req = await as('hd-admin@avp.test');
+    const { settings } = (await req('GET', `/api/clients/${hdId}/bot`)).json();
+    expect(settings.callbackAskReply).toBe('');
+    expect((await req('PUT', `/api/clients/${hdId}/bot`, { ...settings, callbackAskReply: 'Details bhejein' })).statusCode).toBe(200);
+    const { callbackAskReply: _omit, ...oldTab } = settings;
+    expect((await req('PUT', `/api/clients/${hdId}/bot`, oldTab)).json().settings.callbackAskReply).toBe('Details bhejein');
+    await req('PUT', `/api/clients/${hdId}/bot`, { ...settings, callbackAskReply: '' });
   });
 
   it('bot settings show the AI provider and whether a key is saved', async () => {
@@ -518,5 +545,25 @@ describe('dashboard files', () => {
     expect(api.statusCode).toBe(404);
     expect(api.json()).toEqual({ error: 'Not found' });
     await web.close();
+  });
+});
+
+describe('unanswered call-back requests (sweep)', () => {
+  it('saves the requests that waited too long, once, and leaves the others waiting', async () => {
+    const at = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000);
+    const late = await t.db.contact.create({
+      data: { clientId: hdId, jid: '919800000001@s.whatsapp.net', phone: '919800000001', name: 'Late', callbackAskedAt: at(31) },
+    });
+    const fresh = await t.db.contact.create({
+      data: { clientId: hdId, jid: '919800000002@s.whatsapp.net', phone: '919800000002', name: 'Fresh', callbackAskedAt: at(5) },
+    });
+    evo.sent = [];
+
+    expect(await sweepCallbacks(t.db, ctx.processor, testConfig.callbackWaitMs)).toBe(1);
+    expect(await t.db.contact.findUniqueOrThrow({ where: { id: late.id } })).toMatchObject({ callbackAskedAt: null, needsHuman: true });
+    expect(await t.db.contact.findUniqueOrThrow({ where: { id: fresh.id } })).toMatchObject({ callbackAskedAt: fresh.callbackAskedAt, needsHuman: false });
+    expect(evo.sent).toHaveLength(0);
+
+    expect(await sweepCallbacks(t.db, ctx.processor, testConfig.callbackWaitMs)).toBe(0);
   });
 });

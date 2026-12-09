@@ -77,6 +77,7 @@ function friendlyPath(path: string): string {
     greetingKeywords: 'Greeting keywords',
     handoffKeywords: 'Handoff keywords',
     handoffReply: 'Handoff reply',
+    callbackAskReply: 'Call-back question',
     nonTextReply: 'Non-text reply',
     fallbackReply: 'Fallback reply',
     systemPrompt: 'System prompt',
@@ -170,7 +171,7 @@ function BotSettingsForm({ bot, onSaved }: { bot: BotDto; onSaved: (bot: BotDto)
               <TabTrigger value="menu" error={tabHasError(['welcomeMenu', 'menuItems', 'greetingKeywords'])}>
                 Menu
               </TabTrigger>
-              <TabTrigger value="replies" error={tabHasError(['handoffKeywords', 'handoffReply', 'nonTextReply', 'fallbackReply'])}>
+              <TabTrigger value="replies" error={tabHasError(['handoffKeywords', 'handoffReply', 'callbackAskReply', 'nonTextReply', 'fallbackReply'])}>
                 Handoff &amp; replies
               </TabTrigger>
               <TabTrigger value="prompt" error={tabHasError(['systemPrompt'])}>
@@ -233,7 +234,7 @@ function BotSettingsForm({ bot, onSaved }: { bot: BotDto; onSaved: (bot: BotDto)
                 id="handoffKeywords"
                 label="Handoff keywords"
                 error={errorFor('handoffKeywords')}
-                description="If a message contains one of these words or phrases, the bot hands the chat to a human: it replies once, pauses, and marks the chat “Needs human”."
+                description="If a message contains one of these words or phrases, the bot hands the chat to a human: it replies once, pauses, and marks the chat “Needs human”. With a call-back question below, it asks for the customer’s details first."
               >
                 <TagInput
                   id="handoffKeywords"
@@ -242,7 +243,27 @@ function BotSettingsForm({ bot, onSaved }: { bot: BotDto; onSaved: (bot: BotDto)
                   placeholder="human, agent, call me…"
                 />
               </Field>
-              <Field id="handoffReply" label="Handoff reply" error={errorFor('handoffReply')}>
+              <Field
+                id="callbackAskReply"
+                label="Call-back question"
+                error={errorFor('callbackAskReply')}
+                description="Sent first when a customer asks for a call. Their next message is read as their name, hospital / company and problem, which go into the CRM lead and the admin alert; then the handoff reply is sent. Without an answer in 30 minutes the request is saved anyway. Leave empty to hand off at once."
+              >
+                <Textarea
+                  id="callbackAskReply"
+                  rows={5}
+                  maxLength={2000}
+                  placeholder={'Zaroor! 📞 Team aapko call karegi. Kripya ek message mein bhejein:\n1. Aapka naam\n2. Hospital / company ka naam\n3. Aapki problem'}
+                  value={draft.callbackAskReply}
+                  onChange={(e) => set('callbackAskReply', e.target.value)}
+                />
+              </Field>
+              <Field
+                id="handoffReply"
+                label="Handoff reply"
+                error={errorFor('handoffReply')}
+                description="Sent when the chat is handed to a human (after the call-back details, when that question is set)."
+              >
                 <Textarea
                   id="handoffReply"
                   rows={4}

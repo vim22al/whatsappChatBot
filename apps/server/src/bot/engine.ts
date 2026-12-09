@@ -21,6 +21,8 @@ export interface BotSettings {
   greetingKeywords: string[];
   handoffKeywords: string[];
   handoffReply: string;
+  /** Empty: a handoff keyword hands off at once. Otherwise this is asked first (see `callback_ask`). */
+  callbackAskReply: string;
   nonTextReply: string;
   menuItems: MenuItemLike[];
 }
@@ -28,6 +30,8 @@ export interface BotSettings {
 export interface ContactState {
   botPausedUntil: Date | null;
   awaitingText: boolean;
+  /** Set while the bot waits for this customer's call-back details. */
+  callbackAskedAt: Date | null;
 }
 
 export type Decision =
@@ -36,6 +40,10 @@ export type Decision =
   | { type: 'reply'; source: 'menu'; kind: 'menu_item'; text: string; menuKey: string }
   | { type: 'reply'; source: 'system'; kind: 'non_text'; text: string }
   | { type: 'handoff'; text: string }
+  /** Call request: ask for the details first; the handoff comes with the customer's next message. */
+  | { type: 'callback_ask'; text: string }
+  /** The customer's answer to the call-back question: save the request, then hand off. */
+  | { type: 'callback_details' }
   | { type: 'ai' };
 
 const KEYCAP = '️⃣';
@@ -62,6 +70,13 @@ export function renderWelcomeMenu(template: string, items: readonly MenuItemLike
   return template.split(MENU_PLACEHOLDER).join(list);
 }
 
+/** A greeting or a menu number: answered by the menu, never read as free text (e.g. as call-back details). */
+export function isMenuMessage(text: string, settings: Pick<BotSettings, 'welcomeMenu' | 'greetingKeywords' | 'menuItems'>): boolean {
+  const greetings = settings.greetingKeywords.length > 0 ? settings.greetingKeywords : DEFAULT_GREETING_KEYWORDS;
+  if (settings.welcomeMenu.trim() && isGreeting(text, greetings)) return true;
+  return matchMenuKey(text, settings.menuItems.map((i) => i.key)) !== null;
+}
+
 function isPaused(contact: ContactState, now: Date): boolean {
   return contact.botPausedUntil !== null && contact.botPausedUntil.getTime() > now.getTime();
 }
@@ -72,8 +87,10 @@ function isPaused(contact: ContactState, now: Date): boolean {
  *  (non-text message -> "please type your question", once until the customer types text)
  *  b. greeting keyword -> welcome menu
  *  c. exact menu number -> that item's fixed reply
- *  d. handoff keyword -> "our team will contact you" + pause + needs human
- *  e. anything else -> AI
+ *  d. waiting for call-back details -> this message is the details (save the request, then hand off)
+ *  e. handoff keyword -> ask for call-back details when the client set that question; otherwise
+ *     "our team will contact you" + pause + needs human
+ *  f. anything else -> AI
  */
 export function decideReply(input: {
   text: string | null;
@@ -105,8 +122,12 @@ export function decideReply(input: {
     return { type: 'reply', source: 'menu', kind: 'menu_item', text: item.reply, menuKey: key };
   }
 
+  if (contact.callbackAskedAt !== null) return { type: 'callback_details' };
+
   const handoff = settings.handoffKeywords.length > 0 ? settings.handoffKeywords : DEFAULT_HANDOFF_KEYWORDS;
   if (isHandoffRequest(text, handoff)) {
+    const ask = settings.callbackAskReply.trim();
+    if (ask) return { type: 'callback_ask', text: ask };
     return { type: 'handoff', text: settings.handoffReply || DEFAULT_HANDOFF_REPLY };
   }
 

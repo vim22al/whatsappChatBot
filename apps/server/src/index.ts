@@ -1,4 +1,5 @@
 import { buildApp } from './app.js';
+import { startCallbackSweeper } from './bot/callback-sweeper.js';
 import { loadConfig } from './config.js';
 import { createContext } from './context.js';
 import { createDb } from './db.js';
@@ -17,6 +18,12 @@ async function main(): Promise<void> {
   if (config.EVOLUTION_DRY_RUN) log.warn('EVOLUTION_DRY_RUN is on: replies are logged, not sent to WhatsApp');
 
   await app.listen({ host: config.HOST, port: config.PORT });
+  const stopSweeper = startCallbackSweeper({
+    db,
+    processor: ctx.processor,
+    log: log.child({ mod: 'callback' }),
+    waitMs: ctx.processor.callbackWaitMs,
+  });
 
   let stopping = false;
   const shutdown = async (signal: string) => {
@@ -26,6 +33,7 @@ async function main(): Promise<void> {
     const force = setTimeout(() => process.exit(1), 15_000);
     force.unref();
     try {
+      stopSweeper();
       await app.close(); // stop accepting webhooks
       await Promise.race([ctx.processor.idle(), new Promise((r) => setTimeout(r, 10_000))]);
       await db.$disconnect();

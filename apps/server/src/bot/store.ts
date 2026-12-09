@@ -18,7 +18,10 @@ export interface NewMessage {
 }
 
 export type ContactPatch = Partial<
-  Pick<Contact, 'botPausedUntil' | 'needsHuman' | 'awaitingText' | 'lastMessageAt' | 'crmLeadId' | 'crmLeadAt' | 'crmError'>
+  Pick<
+    Contact,
+    'botPausedUntil' | 'needsHuman' | 'awaitingText' | 'callbackAskedAt' | 'lastMessageAt' | 'crmLeadId' | 'crmLeadAt' | 'crmError'
+  >
 >;
 
 /** Persistence used by the bot processor. Prisma in production, in-memory in tests. */
@@ -42,6 +45,7 @@ export interface BotStore {
   /** Did this app (bot reply or dashboard reply) send exactly this text to the contact since `since`? */
   appSentTextSince(contactId: string, text: string, since: Date): Promise<boolean>;
   updateContact(id: string, patch: ContactPatch): Promise<Contact>;
+  findContact(id: string): Promise<Contact | null>;
 }
 
 export class PrismaBotStore implements BotStore {
@@ -107,5 +111,9 @@ export class PrismaBotStore implements BotStore {
 
   updateContact(id: string, patch: ContactPatch): Promise<Contact> {
     return this.db.contact.update({ where: { id }, data: patch });
+  }
+
+  findContact(id: string): Promise<Contact | null> {
+    return this.db.contact.findUnique({ where: { id } });
   }
 }

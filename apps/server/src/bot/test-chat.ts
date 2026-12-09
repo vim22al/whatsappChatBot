@@ -2,6 +2,8 @@ import type { Logger } from 'pino';
 import type { SecretBox } from '../lib/crypto.js';
 import type { AiReplier, ChatTurn } from './ai.js';
 import { generateAiReply, type AiSettings } from './ai-reply.js';
+import { detailLines, extractCallbackDetails } from './callback.js';
+import { DEFAULT_HANDOFF_REPLY } from './defaults.js';
 import { decideReply } from './engine.js';
 
 export interface TestChatInput {
@@ -10,6 +12,7 @@ export interface TestChatInput {
     greetingKeywords: string[];
     handoffKeywords: string[];
     handoffReply: string;
+    callbackAskReply?: string;
     nonTextReply: string;
     fallbackReply: string;
     systemPrompt: string;
@@ -29,7 +32,7 @@ export interface TestChatClient extends AiSettings {
 
 export interface TestChatResult {
   reply: string;
-  kind: 'welcome' | 'menu_item' | 'handoff' | 'ai' | 'ai_fallback';
+  kind: 'welcome' | 'menu_item' | 'handoff' | 'callback_ask' | 'ai' | 'ai_fallback';
   note?: string;
   error?: string;
   ms?: number;
@@ -46,27 +49,46 @@ export async function runTestChat(
 ): Promise<TestChatResult> {
   const settings = {
     ...input.settings,
+    callbackAskReply: input.settings.callbackAskReply ?? '',
     botEnabled: true,
     menuItems: input.settings.menuItems.map((m, i) => ({ ...m, sortOrder: i + 1 })),
   };
+  // No stored contact here: the bot is waiting for call-back details when its last message was the question
+  const ask = settings.callbackAskReply.trim();
+  const lastBot = input.history.findLast((h) => h.role === 'bot');
+  const waiting = ask !== '' && lastBot?.text.trim() === ask;
   const decision = decideReply({
     text: input.text,
     settings,
-    contact: { botPausedUntil: null, awaitingText: false },
+    contact: { botPausedUntil: null, awaitingText: false, callbackAskedAt: waiting ? new Date() : null },
     now: new Date(),
   });
+  const after = `On WhatsApp this also pauses the bot for this customer and marks the chat "Needs human"${
+    client.adminPhone ? `, and alerts +${client.adminPhone}` : ''
+  }`;
 
   switch (decision.type) {
     case 'reply':
       return { reply: decision.text, kind: decision.kind === 'non_text' ? 'ai_fallback' : decision.kind };
     case 'handoff':
+      return { reply: decision.text, kind: 'handoff', note: `${after}.` };
+    case 'callback_ask':
       return {
         reply: decision.text,
-        kind: 'handoff',
-        note: `On WhatsApp this also pauses the bot for this customer and marks the chat "Needs human"${
-          client.adminPhone ? `, and alerts +${client.adminPhone}` : ''
-        }.`,
+        kind: 'callback_ask',
+        note: 'The bot now waits for one message with the details. If none comes in 30 minutes, the request is saved without them.',
       };
+    case 'callback_details': {
+      const started = Date.now();
+      const details = await extractCallbackDetails(deps.ai, deps.secrets, client, [input.text], deps.log);
+      const lines = detailLines(details);
+      return {
+        reply: settings.handoffReply || DEFAULT_HANDOFF_REPLY,
+        kind: 'handoff',
+        ms: Date.now() - started,
+        note: `${lines.length > 0 ? `Call-back request: ${lines.join(' · ')}.` : 'No details could be read: the message itself is saved.'} ${after}, and saves the request as a CRM lead (when CRM leads are on).`,
+      };
+    }
     case 'ignore':
       return { reply: '', kind: 'ai_fallback', note: `No reply (${decision.reason})` };
     case 'ai': {

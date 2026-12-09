@@ -8,7 +8,9 @@ import type { SecretBox } from '../lib/crypto.js';
 import { preview } from '../logger.js';
 import type { AiReplier, ChatTurn } from './ai.js';
 import { generateAiReply } from './ai-reply.js';
-import { decideReply, type Decision } from './engine.js';
+import { detailLines, extractCallbackDetails, type CallbackDetails } from './callback.js';
+import { DEFAULT_HANDOFF_REPLY } from './defaults.js';
+import { decideReply, isMenuMessage, type Decision } from './engine.js';
 import { parseWebhook, type IncomingMessage, type ParseResult } from './extract.js';
 import type { BotStore, Source, Status } from './store.js';
 
@@ -18,6 +20,8 @@ export interface BotConfig {
   dryRun: boolean;
   humanTakeoverPauseMs: number;
   handoffPauseMs: number;
+  /** How long the bot waits for call-back details before it saves the request without them */
+  callbackWaitMs: number;
   contactReplyGapMs: number;
   instanceRateLimitPerMinute: number;
   typingDelayMs: number;
@@ -47,6 +51,8 @@ export interface ProcessorDeps {
 }
 
 const ECHO_WINDOW_MS = 2 * 60_000;
+/** Messages read back when a call-back request is saved (the question and the answers after it) */
+const CALLBACK_HISTORY = 20;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -139,12 +145,39 @@ export class BotProcessor {
     return row;
   }
 
+  get callbackWaitMs(): number {
+    return this.deps.config.callbackWaitMs;
+  }
+
   /** Resolves when every queued message has been handled (tests, graceful shutdown). */
   async idle(): Promise<void> {
     while (this.contactQueues.size > 0 || this.globalQueue.size > 0 || this.globalQueue.pending > 0) {
       await Promise.all([...this.contactQueues.values()].map((q) => q.onIdle()));
       await this.globalQueue.onIdle();
     }
+  }
+
+  /**
+   * Saves a call-back request whose details never came, once `callbackWaitMs` is over. Runs in the
+   * contact's queue, so it never races a message being handled, and skips a request saved meanwhile.
+   * Nothing is sent to the customer. Never throws.
+   */
+  expireCallback(client: ClientWithMenu, contact: Pick<Contact, 'id' | 'jid'>): Promise<boolean> {
+    return this.contactQueue(client.id, contact.jid).add(() =>
+      this.globalQueue.add(async () => {
+        const log = this.deps.log.child({ client: client.slug, contactId: contact.id });
+        try {
+          const current = await this.deps.store.findContact(contact.id);
+          if (!current?.callbackAskedAt) return false;
+          if (this.now().getTime() - current.callbackAskedAt.getTime() < this.deps.config.callbackWaitMs) return false;
+          await this.finishCallback(client, current, false, log);
+          return true;
+        } catch (err) {
+          log.error({ err: (err as Error).message }, 'could not save the unanswered call-back request');
+          return false;
+        }
+      }),
+    );
   }
 
   async processMessage(client: ClientWithMenu, msg: IncomingMessage): Promise<Outcome> {
@@ -255,12 +288,61 @@ export class BotProcessor {
         return { action: 'replied', decision: 'handoff', source: 'system', kind: 'handoff', status, text: decision.text };
       }
 
+      case 'callback_ask': {
+        current = await store.updateContact(contact.id, { callbackAskedAt: now });
+        this.deps.events?.emit({ type: 'contact', clientId: client.id, contactId: contact.id });
+        const status = await this.sendReply(client, current, decision.text, 'system', 'callback_ask', null, log);
+        return { action: 'replied', decision: 'callback_ask', source: 'system', kind: 'callback_ask', status, text: decision.text };
+      }
+
+      case 'callback_details': {
+        const status = await this.finishCallback(client, current, true, log);
+        const text = client.handoffReply || DEFAULT_HANDOFF_REPLY;
+        return { action: 'replied', decision: 'callback_details', source: 'system', kind: 'handoff', status: status!, text };
+      }
+
       case 'ai': {
         const ai = await this.generateAiReply(client, current, log);
         const status = await this.sendReply(client, current, ai.text, ai.source, ai.kind, ai.error, log);
         return { action: 'replied', decision: 'ai', source: ai.source, kind: ai.kind, status, text: ai.text };
       }
     }
+  }
+
+  /**
+   * Saves a call-back request: reads the details from the customer's messages after the question,
+   * marks the chat "Needs human", alerts the admin and creates the CRM lead (when switched on).
+   * With `reply` (the customer just sent their details) it also sends the handoff reply and pauses
+   * the bot, like a plain handoff. Returns the reply's status, or null when nothing was sent.
+   */
+  private async finishCallback(client: ClientWithMenu, contact: Contact, reply: boolean, log: Logger): Promise<Status | null> {
+    const { store, config } = this.deps;
+    const now = this.now();
+    const history = await store.recentMessages(contact.id, CALLBACK_HISTORY);
+    const asked = history.findLastIndex((m) => m.direction === 'out' && m.kind === 'callback_ask');
+    // The customer's free text after the question (a greeting or menu number they sent meanwhile is not a detail)
+    const texts = history
+      .slice(asked + 1)
+      .filter((m) => m.direction === 'in' && m.text && !isMenuMessage(m.text, client))
+      .map((m) => m.text!);
+    const details = await extractCallbackDetails(this.deps.ai, this.deps.secrets, client, texts, log);
+
+    const current = await store.updateContact(contact.id, {
+      callbackAskedAt: null,
+      needsHuman: true,
+      ...(reply ? { botPausedUntil: new Date(now.getTime() + config.handoffPauseMs) } : {}),
+    });
+    this.deps.events?.emit({ type: 'contact', clientId: client.id, contactId: contact.id });
+    const status = reply
+      ? await this.sendReply(client, current, client.handoffReply || DEFAULT_HANDOFF_REPLY, 'system', 'handoff', null, log)
+      : null;
+    log.info({ contactId: contact.id, answered: texts.length > 0, details: details !== null }, 'call-back request saved');
+    await this.alertAdmin(client, current, texts.at(-1) ?? null, log, { details, texts });
+    // After the reply: a slow or broken CRM must never hold up the customer's answer
+    if (this.deps.crmLeads && crmReady(client)) {
+      await this.deps.crmLeads.push(client, current, { trigger: 'call_request', callback: { details, texts } });
+    }
+    return status;
   }
 
   private async generateAiReply(
@@ -393,12 +475,28 @@ export class BotProcessor {
     return status;
   }
 
-  /** Optional WhatsApp alert to the client's admin number when a customer asks for a human. */
-  private async alertAdmin(client: ClientWithMenu, contact: Contact, text: string | null, log: Logger): Promise<void> {
+  /**
+   * Optional WhatsApp alert to the client's admin number when a customer asks for a human, or (with
+   * `callback`) when a call-back request was saved: then with the details the customer gave.
+   */
+  private async alertAdmin(
+    client: ClientWithMenu,
+    contact: Contact,
+    text: string | null,
+    log: Logger,
+    callback?: { details: CallbackDetails | null; texts: string[] },
+  ): Promise<void> {
     const digits = (client.adminPhone ?? '').replace(/\D/g, '');
     if (!digits) return;
     const who = `${contact.name ?? 'Customer'} (${contact.phone ? `+${contact.phone}` : contact.jid})`;
-    const alert = `🔔 *Needs human* — ${client.name}\nCustomer: ${who}\nMessage: "${preview(text, 200) ?? ''}"`;
+    let alert = `🔔 *Needs human* — ${client.name}\nCustomer: ${who}\nMessage: "${preview(text, 200) ?? ''}"`;
+    if (callback) {
+      const lines = detailLines(callback.details);
+      if (lines.length === 0) {
+        lines.push(callback.texts.length > 0 ? `Message: "${preview(callback.texts.join(' / '), 300) ?? ''}"` : 'No details sent.');
+      }
+      alert = [`🔔 *Call back request* — ${client.name}`, `Customer: ${who}`, ...lines].join('\n');
+    }
     try {
       const conn = this.conn(client);
       if (!conn.apiKey && !this.deps.config.dryRun) throw new Error('Evolution API key is not set');
