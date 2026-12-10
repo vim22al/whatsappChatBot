@@ -293,6 +293,42 @@ describe('call-back details (the client set a call-back question)', () => {
     expect(crm.leads[0]!.description).toContain('Problem: Registration karna hai');
   });
 
+  it('details sent with the call request -> saved at once, without asking; the number they wrote goes into the lead', async () => {
+    const p = processor();
+    const c = client();
+    ai.reply = '[[CALLBACK]]';
+    ai.detailsReply = '{"name": "Vimal", "organization": "Demo Hospital", "phone": "+91 98765 43210", "problem": "Registration karni hai"}';
+    const text = 'Vimal\nDemo Hospital\n9876543210\nMje registration Krna h full details ke sath';
+    const out = await p.processMessage(c, msgOf(upsert({ text })));
+    expect(out).toMatchObject({ action: 'replied', decision: 'callback_details', kind: 'handoff', status: 'sent', text: 'Team will contact you.' });
+    expect(evo.sent.map((s) => s.text)).toEqual(['Team will contact you.', expect.stringContaining('Phone: +919876543210')]);
+    expect(evo.sent.some((s) => s.text === ASK)).toBe(false);
+    expect(store.contacts[0]).toMatchObject({ callbackAskedAt: null, needsHuman: true, crmLeadId: 101 });
+    expect(crm.leads[0]).toMatchObject({ name: 'Vimal', company: 'Demo Hospital', phonenumber: '+919876543210' });
+    const d = crm.leads[0]!.description;
+    expect(d).toContain('Phone: +919876543210');
+    expect(d).toContain('Problem: Registration karni hai');
+    expect(d).toContain('WhatsApp: Ramesh, +919999999999');
+    // The details were read from that one message
+    expect(ai.calls.find((x) => x.systemPrompt === CALLBACK_EXTRACT_PROMPT)!.history).toEqual([{ role: 'user', text }]);
+  });
+
+  it('a keyword with too few details still gets the question; short ones are not even read', async () => {
+    const p = processor();
+    const c = client();
+    ai.detailsReply = '{"name": "Vimal", "organization": null, "phone": "9876543210", "problem": null}';
+    expect(await p.processMessage(c, msgOf(upsert({ text: 'call me' })))).toMatchObject({ decision: 'callback_ask' });
+    expect(ai.calls).toHaveLength(0);
+    // Another customer: name and number only -> read, but not enough, so the question still goes out
+    const other = '918888888888@s.whatsapp.net';
+    expect(await p.processMessage(c, msgOf(upsert({ remoteJid: other, text: 'Vimal here, 9876543210, please call me' })))).toMatchObject({
+      decision: 'callback_ask',
+      text: ASK,
+    });
+    expect(ai.calls).toHaveLength(1);
+    expect(crm.leads).toHaveLength(0);
+  });
+
   it('the marker inside a longer AI answer still counts; without a question the AI-marked request hands off at once', async () => {
     const p = processor();
     ai.reply = 'Sure! [[ callback ]]';

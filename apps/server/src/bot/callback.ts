@@ -4,8 +4,9 @@ import type { AiReplier } from './ai.js';
 import { aiRequestFor, type AiSettings } from './ai-reply.js';
 
 /**
- * Call-back requests. When the client set a call-back question, a handoff keyword makes the bot ask
+ * Call-back requests. When the client set a call-back question, a call request makes the bot ask
  * for the customer's details first; their next message is read here into fields the CRM lead uses.
+ * A call request that already holds the details (name, hospital, problem…) is saved at once.
  */
 
 /** What the customer told us; null for each detail they did not give. */
@@ -13,6 +14,8 @@ export interface CallbackDetails {
   name: string | null;
   /** Hospital, clinic or company */
   organization: string | null;
+  /** A number they wrote for the call: digits, with "+" when they gave one */
+  phone: string | null;
   problem: string | null;
 }
 
@@ -25,12 +28,13 @@ const PROBLEM_CHARS = 500;
 const INPUT_CHARS = 2000;
 
 export const CALLBACK_EXTRACT_PROMPT = [
-  'A customer asked for a call back on WhatsApp and was asked for their name, their hospital / clinic / company and their problem.',
-  'Read their message(s) and answer with one JSON object only, no other text:',
-  '{"name": string | null, "organization": string | null, "problem": string | null}',
+  'A customer on WhatsApp wants the team to call them. Read their message(s) for their name, their hospital / clinic / company, a phone number and their problem.',
+  'Answer with one JSON object only, no other text:',
+  '{"name": string | null, "organization": string | null, "phone": string | null, "problem": string | null}',
   '- name: the person\'s name.',
   '- organization: the hospital, clinic or company name.',
-  '- problem: what they need help with, in their own words and language, at most 300 characters.',
+  '- phone: a phone number they wrote, digits only (keep the + and country code if they wrote them).',
+  '- problem: what they need help with, in their own words and language, at most 300 characters. A request for a call alone is not a problem: use null.',
   '- Use null for anything they did not say. Never guess or invent.',
 ].join('\n');
 
@@ -39,6 +43,15 @@ function clean(value: unknown, max: number): string | null {
   const s = value.replace(/\s+/g, ' ').trim();
   if (!s || /^(null|none|n\/a|-)$/i.test(s)) return null;
   return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+}
+
+/** 7 to 15 digits, "+" kept when it leads; anything else is not a phone number. */
+function cleanPhone(value: unknown): string | null {
+  if (typeof value !== 'string' && typeof value !== 'number') return null;
+  const s = String(value).trim();
+  const digits = s.replace(/\D/g, '');
+  if (digits.length < 7 || digits.length > 15) return null;
+  return s.startsWith('+') ? `+${digits}` : digits;
 }
 
 /** The model's answer, with or without code fences or text around the JSON. Null when there is no usable object. */
@@ -57,8 +70,23 @@ export function parseCallbackDetails(raw: string): CallbackDetails | null {
   return {
     name: clean(o.name, NAME_CHARS),
     organization: clean(o.organization ?? o.hospital ?? o.company, ORGANIZATION_CHARS),
+    phone: cleanPhone(o.phone ?? o.number ?? o.mobile),
     problem: clean(o.problem, PROBLEM_CHARS),
   };
+}
+
+/** Too short to hold details ("call me", "call back please"): no need to ask the AI. */
+export function mayHoldDetails(text: string | null): text is string {
+  return (text ?? '').trim().split(/\s+/).filter(Boolean).length >= 4;
+}
+
+/**
+ * Enough to save the request without asking: two of name, hospital / company and problem
+ * ("Vimal, Demo Hospital, registration karna hai"). A phone number alone does not count.
+ */
+export function hasEnoughDetails(details: CallbackDetails | null): details is CallbackDetails {
+  if (!details) return false;
+  return [details.name, details.organization, details.problem].filter(Boolean).length >= 2;
 }
 
 /**
@@ -91,6 +119,7 @@ export function detailLines(details: CallbackDetails | null): string[] {
   return [
     details.name ? `Name: ${details.name}` : null,
     details.organization ? `Hospital / company: ${details.organization}` : null,
+    details.phone ? `Phone: ${details.phone}` : null,
     details.problem ? `Problem: ${details.problem}` : null,
   ].filter((l): l is string => l !== null);
 }

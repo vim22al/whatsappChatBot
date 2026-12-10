@@ -482,11 +482,19 @@ describe('test chat (same logic, nothing sent, nothing stored)', () => {
     expect(res.note).toContain('Name: Vimal · Hospital / company: City Hospital · Problem: OPD time');
     // A call request only the AI recognises gets the same question
     ai.reply = '[[CALLBACK]]';
+    ai.detailsReply = '{"name": null, "organization": null, "phone": null, "problem": null}';
     expect(await chat('Sb to clear h call ke liye', { callbackAskReply: ask })).toMatchObject({
       kind: 'callback_ask',
       reply: ask,
       note: /^The AI recognised a call request\. .*30 minutes/,
     });
+    // Details sent without being asked are saved at once
+    ai.detailsReply = '{"name": "Vimal", "organization": "Demo Hospital", "phone": "9876543210", "problem": "Registration"}';
+    const direct = await chat('Vimal, Demo Hospital, 9876543210, registration karna hai', { callbackAskReply: ask });
+    expect(direct).toMatchObject({ kind: 'handoff', reply: 'Team will contact you.' });
+    expect(direct.note).toContain(
+      'The AI recognised a call request. The message already had the details. Call-back request: Name: Vimal · Hospital / company: Demo Hospital · Phone: 9876543210 · Problem: Registration.',
+    );
     // Without the question the same message is just a question for the AI
     ai.reply = 'AI answer';
     expect(await chat('Vimal, City Hospital, OPD time', { callbackAskReply: '' }, history)).toMatchObject({ kind: 'ai' });

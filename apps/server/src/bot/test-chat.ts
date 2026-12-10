@@ -2,7 +2,7 @@ import type { Logger } from 'pino';
 import type { SecretBox } from '../lib/crypto.js';
 import type { AiReplier, ChatTurn } from './ai.js';
 import { generateAiReply, type AiSettings } from './ai-reply.js';
-import { detailLines, extractCallbackDetails } from './callback.js';
+import { detailLines, extractCallbackDetails, hasEnoughDetails, mayHoldDetails, type CallbackDetails } from './callback.js';
 import { DEFAULT_HANDOFF_REPLY } from './defaults.js';
 import { callRequestDecision, decideReply } from './engine.js';
 import { hasCallbackMarker } from './prompt.js';
@@ -68,14 +68,30 @@ export async function runTestChat(
     client.adminPhone ? `, and alerts +${client.adminPhone}` : ''
   }`;
 
-  const callRequest = (d: { type: 'callback_ask' | 'handoff'; text: string }, by = ''): TestChatResult =>
-    d.type === 'callback_ask'
-      ? {
-          reply: d.text,
-          kind: 'callback_ask',
-          note: `${by}The bot now waits for one message with the details. If none comes in 30 minutes, the request is saved without them.`,
-        }
-      : { reply: d.text, kind: 'handoff', note: `${by}${after}.` };
+  const saved = (details: CallbackDetails | null, started: number, by = ''): TestChatResult => {
+    const lines = detailLines(details);
+    return {
+      reply: settings.handoffReply || DEFAULT_HANDOFF_REPLY,
+      kind: 'handoff',
+      ms: Date.now() - started,
+      note: `${by}${lines.length > 0 ? `Call-back request: ${lines.join(' · ')}.` : 'No details could be read: the message itself is saved.'} ${after}, and saves the request as a CRM lead (when CRM leads are on).`,
+    };
+  };
+
+  // Same as WhatsApp: a call request that already holds the details is saved without asking for them
+  const callRequest = async (d: { type: 'callback_ask' | 'handoff'; text: string }, by = ''): Promise<TestChatResult> => {
+    if (d.type === 'handoff') return { reply: d.text, kind: 'handoff', note: `${by}${after}.` };
+    if (mayHoldDetails(input.text)) {
+      const started = Date.now();
+      const details = await extractCallbackDetails(deps.ai, deps.secrets, client, [input.text], deps.log);
+      if (hasEnoughDetails(details)) return saved(details, started, `${by}The message already had the details. `);
+    }
+    return {
+      reply: d.text,
+      kind: 'callback_ask',
+      note: `${by}The bot now waits for one message with the details. If none comes in 30 minutes, the request is saved without them.`,
+    };
+  };
 
   switch (decision.type) {
     case 'reply':
@@ -85,14 +101,7 @@ export async function runTestChat(
       return callRequest(decision);
     case 'callback_details': {
       const started = Date.now();
-      const details = await extractCallbackDetails(deps.ai, deps.secrets, client, [input.text], deps.log);
-      const lines = detailLines(details);
-      return {
-        reply: settings.handoffReply || DEFAULT_HANDOFF_REPLY,
-        kind: 'handoff',
-        ms: Date.now() - started,
-        note: `${lines.length > 0 ? `Call-back request: ${lines.join(' · ')}.` : 'No details could be read: the message itself is saved.'} ${after}, and saves the request as a CRM lead (when CRM leads are on).`,
-      };
+      return saved(await extractCallbackDetails(deps.ai, deps.secrets, client, [input.text], deps.log), started);
     }
     case 'ignore':
       return { reply: '', kind: 'ai_fallback', note: `No reply (${decision.reason})` };
@@ -120,7 +129,8 @@ export async function runTestChat(
         deps.log,
       );
       if (res.kind === 'ai' && hasCallbackMarker(res.text)) {
-        return { ...callRequest(callRequestDecision(settings), 'The AI recognised a call request. '), ms: res.ms };
+        const out = await callRequest(callRequestDecision(settings), 'The AI recognised a call request. ');
+        return { ...out, ms: res.ms + (out.ms ?? 0) };
       }
       return { reply: res.text, kind: res.kind, ms: res.ms, ...(res.error ? { error: res.error } : {}) };
     }

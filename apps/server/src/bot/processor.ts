@@ -8,7 +8,7 @@ import type { SecretBox } from '../lib/crypto.js';
 import { preview } from '../logger.js';
 import type { AiReplier, ChatTurn } from './ai.js';
 import { generateAiReply } from './ai-reply.js';
-import { detailLines, extractCallbackDetails, type CallbackDetails } from './callback.js';
+import { detailLines, extractCallbackDetails, hasEnoughDetails, mayHoldDetails, type CallbackDetails } from './callback.js';
 import { DEFAULT_HANDOFF_REPLY } from './defaults.js';
 import { callRequestDecision, decideReply, isMenuMessage, type Decision } from './engine.js';
 import { parseWebhook, type IncomingMessage, type ParseResult } from './extract.js';
@@ -299,7 +299,11 @@ export class BotProcessor {
     }
   }
 
-  /** A call request: ask the call-back question, or hand off at once when the client set none. */
+  /**
+   * A call request: ask the call-back question, or hand off at once when the client set none. When
+   * the message already holds the details ("Vimal, Demo Hospital, registration karna hai"), the
+   * request is saved at once instead of asking for them again.
+   */
   private async callRequest(
     client: ClientWithMenu,
     contact: Contact,
@@ -310,6 +314,14 @@ export class BotProcessor {
     const { store } = this.deps;
     const now = this.now();
     if (decision.type === 'callback_ask') {
+      if (mayHoldDetails(customerText)) {
+        const details = await extractCallbackDetails(this.deps.ai, this.deps.secrets, client, [customerText], log);
+        if (hasEnoughDetails(details)) {
+          const status = await this.finishCallback(client, contact, true, log, { details, texts: [customerText] });
+          const text = client.handoffReply || DEFAULT_HANDOFF_REPLY;
+          return { action: 'replied', decision: 'callback_details', source: 'system', kind: 'handoff', status: status!, text };
+        }
+      }
       const current = await store.updateContact(contact.id, { callbackAskedAt: now });
       this.deps.events?.emit({ type: 'contact', clientId: client.id, contactId: contact.id });
       const status = await this.sendReply(client, current, decision.text, 'system', 'callback_ask', null, log);
@@ -331,19 +343,29 @@ export class BotProcessor {
    * Saves a call-back request: reads the details from the customer's messages after the question,
    * marks the chat "Needs human", alerts the admin and creates the CRM lead (when switched on).
    * With `reply` (the customer just sent their details) it also sends the handoff reply and pauses
-   * the bot, like a plain handoff. Returns the reply's status, or null when nothing was sent.
+   * the bot, like a plain handoff. `given`: details already read from the call request itself.
+   * Returns the reply's status, or null when nothing was sent.
    */
-  private async finishCallback(client: ClientWithMenu, contact: Contact, reply: boolean, log: Logger): Promise<Status | null> {
+  private async finishCallback(
+    client: ClientWithMenu,
+    contact: Contact,
+    reply: boolean,
+    log: Logger,
+    given?: { details: CallbackDetails | null; texts: string[] },
+  ): Promise<Status | null> {
     const { store, config } = this.deps;
     const now = this.now();
-    const history = await store.recentMessages(contact.id, CALLBACK_HISTORY);
-    const asked = history.findLastIndex((m) => m.direction === 'out' && m.kind === 'callback_ask');
-    // The customer's free text after the question (a greeting or menu number they sent meanwhile is not a detail)
-    const texts = history
-      .slice(asked + 1)
-      .filter((m) => m.direction === 'in' && m.text && !isMenuMessage(m.text, client))
-      .map((m) => m.text!);
-    const details = await extractCallbackDetails(this.deps.ai, this.deps.secrets, client, texts, log);
+    let texts = given?.texts;
+    if (!texts) {
+      const history = await store.recentMessages(contact.id, CALLBACK_HISTORY);
+      const asked = history.findLastIndex((m) => m.direction === 'out' && m.kind === 'callback_ask');
+      // The customer's free text after the question (a greeting or menu number they sent meanwhile is not a detail)
+      texts = history
+        .slice(asked + 1)
+        .filter((m) => m.direction === 'in' && m.text && !isMenuMessage(m.text, client))
+        .map((m) => m.text!);
+    }
+    const details = given ? given.details : await extractCallbackDetails(this.deps.ai, this.deps.secrets, client, texts, log);
 
     const current = await store.updateContact(contact.id, {
       callbackAskedAt: null,

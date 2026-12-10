@@ -170,7 +170,8 @@ export class CrmLeads {
         const lead: NewLead = {
           name: given?.name ? oneLine(given.name, NAME_CHARS) || leadName(contact) : leadName(contact),
           company: given?.organization ? oneLine(given.organization, COMPANY_CHARS) : '',
-          phonenumber: digits ? `+${digits}` : '',
+          // A number the customer wrote is the one to call; the WhatsApp number stays in the description
+          phonenumber: given?.phone ?? (digits ? `+${digits}` : ''),
           source: client.crmLeadSourceId!,
           status: client.crmLeadStatusId!,
           assigned: client.crmAssignedStaffId!,

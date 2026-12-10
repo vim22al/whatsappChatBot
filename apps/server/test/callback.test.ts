@@ -1,10 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { detailLines, extractCallbackDetails, parseCallbackDetails } from '../src/bot/callback.js';
+import {
+  detailLines,
+  extractCallbackDetails,
+  hasEnoughDetails,
+  mayHoldDetails,
+  parseCallbackDetails,
+} from '../src/bot/callback.js';
 import { FakeAi, makeClient, secrets, silentLog } from './helpers.js';
 
 describe('parseCallbackDetails', () => {
   it('reads plain JSON, fenced JSON and JSON with text around it', () => {
-    const want = { name: 'Vimal', organization: 'City Hospital', problem: 'OPD time' };
+    const want = { name: 'Vimal', organization: 'City Hospital', phone: null, problem: 'OPD time' };
     expect(parseCallbackDetails('{"name":"Vimal","organization":"City Hospital","problem":"OPD time"}')).toEqual(want);
     expect(parseCallbackDetails('```json\n{"name": "Vimal", "organization": "City Hospital", "problem": "OPD time"}\n```')).toEqual(want);
     expect(parseCallbackDetails('Here you go: {"name":"Vimal","hospital":"City Hospital","problem":"OPD time"} Thanks')).toEqual(want);
@@ -14,9 +20,20 @@ describe('parseCallbackDetails', () => {
     expect(parseCallbackDetails('{"name": "  Gita \\n Sharma ","organization": "null", "problem": ""}')).toEqual({
       name: 'Gita Sharma',
       organization: null,
+      phone: null,
       problem: null,
     });
-    expect(parseCallbackDetails('{"name": 42}')).toEqual({ name: null, organization: null, problem: null });
+    expect(parseCallbackDetails('{"name": 42}')).toEqual({ name: null, organization: null, phone: null, problem: null });
+  });
+
+  it('a phone number keeps its digits (and a leading +); anything too short or long is dropped', () => {
+    const phone = (v: unknown) => parseCallbackDetails(JSON.stringify({ phone: v }))!.phone;
+    expect(phone('98765 43210')).toBe('9876543210');
+    expect(phone('+91-98765-43210')).toBe('+919876543210');
+    expect(phone(9876543210)).toBe('9876543210');
+    expect(phone('12345')).toBeNull();
+    expect(phone('call me')).toBeNull();
+    expect(parseCallbackDetails('{"mobile": "9876543210"}')!.phone).toBe('9876543210');
   });
 
   it('no usable object -> null', () => {
@@ -59,6 +76,33 @@ describe('extractCallbackDetails', () => {
 describe('detailLines', () => {
   it('lists only what was given', () => {
     expect(detailLines(null)).toEqual([]);
-    expect(detailLines({ name: 'Vimal', organization: null, problem: 'OPD' })).toEqual(['Name: Vimal', 'Problem: OPD']);
+    expect(detailLines({ name: 'Vimal', organization: null, phone: null, problem: 'OPD' })).toEqual(['Name: Vimal', 'Problem: OPD']);
+    expect(detailLines({ name: null, organization: 'Demo Hospital', phone: '9876543210', problem: null })).toEqual([
+      'Hospital / company: Demo Hospital',
+      'Phone: 9876543210',
+    ]);
+  });
+});
+
+describe('details sent with the call request', () => {
+  it('short call requests are not read; longer messages may hold details', () => {
+    expect(mayHoldDetails(null)).toBe(false);
+    expect(mayHoldDetails('call back please')).toBe(false);
+    expect(mayHoldDetails('Vimal Demo Hospital registration')).toBe(true);
+  });
+
+  it('two of name, hospital and problem are enough; a phone number alone is not', () => {
+    const d = (o: Partial<Record<'name' | 'organization' | 'phone' | 'problem', string>>) => ({
+      name: null,
+      organization: null,
+      phone: null,
+      problem: null,
+      ...o,
+    });
+    expect(hasEnoughDetails(null)).toBe(false);
+    expect(hasEnoughDetails(d({ name: 'Vimal', organization: 'Demo Hospital' }))).toBe(true);
+    expect(hasEnoughDetails(d({ organization: 'Demo Hospital', problem: 'Registration' }))).toBe(true);
+    expect(hasEnoughDetails(d({ name: 'Vimal', phone: '9876543210' }))).toBe(false);
+    expect(hasEnoughDetails(d({ problem: 'Registration' }))).toBe(false);
   });
 });
