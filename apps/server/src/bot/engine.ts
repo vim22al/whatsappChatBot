@@ -125,11 +125,19 @@ export function decideReply(input: {
   if (contact.callbackAskedAt !== null) return { type: 'callback_details' };
 
   const handoff = settings.handoffKeywords.length > 0 ? settings.handoffKeywords : DEFAULT_HANDOFF_KEYWORDS;
-  if (isHandoffRequest(text, handoff)) {
-    const ask = settings.callbackAskReply.trim();
-    if (ask) return { type: 'callback_ask', text: ask };
-    return { type: 'handoff', text: settings.handoffReply || DEFAULT_HANDOFF_REPLY };
-  }
+  if (isHandoffRequest(text, handoff)) return callRequestDecision(settings);
 
   return { type: 'ai' };
+}
+
+/**
+ * A call request (handoff keyword, or the AI recognised one): ask the call-back question when the
+ * client set one, otherwise hand off at once.
+ */
+export function callRequestDecision(
+  settings: Pick<BotSettings, 'callbackAskReply' | 'handoffReply'>,
+): Extract<Decision, { type: 'callback_ask' | 'handoff' }> {
+  const ask = settings.callbackAskReply.trim();
+  if (ask) return { type: 'callback_ask', text: ask };
+  return { type: 'handoff', text: settings.handoffReply || DEFAULT_HANDOFF_REPLY };
 }

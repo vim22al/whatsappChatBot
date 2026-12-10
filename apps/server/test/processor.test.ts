@@ -274,6 +274,34 @@ describe('call-back details (the client set a call-back question)', () => {
     expect(store.contacts[0]!.crmLeadId).toBe(101);
   });
 
+  it('a call request the keywords miss -> the AI marks it, the bot asks the question instead of sending the AI text', async () => {
+    const p = processor();
+    const c = client();
+    ai.reply = '[[CALLBACK]]';
+    const asked = await p.processMessage(c, msgOf(upsert({ text: 'Sb to clear h call ke liye' })));
+    expect(asked).toMatchObject({ action: 'replied', decision: 'callback_ask', kind: 'callback_ask', status: 'sent', text: ASK });
+    expect(evo.sent.map((s) => s.text)).toEqual([ASK]);
+    expect(store.contacts[0]!.callbackAskedAt).toEqual(clock);
+    expect(store.messages.some((m) => m.text?.includes('CALLBACK'))).toBe(false);
+    // The AI was told how to mark a call request
+    expect(ai.replyCalls()[0]!.systemPrompt).toContain('reply with exactly [[CALLBACK]] and nothing else');
+
+    ai.detailsReply = '{"name": "Vimal", "organization": "Demo Hospital", "problem": "Registration karna hai"}';
+    await p.processMessage(c, msgOf(upsert({ text: 'Vimal\nDemo Hospital\nMje registration Krna h full details ke sath' })));
+    expect(crm.leads).toHaveLength(1);
+    expect(crm.leads[0]).toMatchObject({ name: 'Vimal', company: 'Demo Hospital' });
+    expect(crm.leads[0]!.description).toContain('Problem: Registration karna hai');
+  });
+
+  it('the marker inside a longer AI answer still counts; without a question the AI-marked request hands off at once', async () => {
+    const p = processor();
+    ai.reply = 'Sure! [[ callback ]]';
+    const out = await p.processMessage(makeClient({ ...crmOn(), adminPhone: '919876543210' }), msgOf(upsert({ text: 'mujhe phone pe samjhao' })));
+    expect(out).toMatchObject({ decision: 'handoff', kind: 'handoff', text: 'Team will contact you.' });
+    expect(evo.sent.map((s) => s.text)).toEqual(['Team will contact you.', expect.stringContaining('mujhe phone pe samjhao')]);
+    expect(store.contacts[0]).toMatchObject({ needsHuman: true, crmLeadId: 101 });
+  });
+
   it('the answer may contain a call keyword, and greetings or menu numbers sent meanwhile are answered as usual', async () => {
     const p = processor();
     const c = client();

@@ -4,7 +4,8 @@ import type { AiReplier, ChatTurn } from './ai.js';
 import { generateAiReply, type AiSettings } from './ai-reply.js';
 import { detailLines, extractCallbackDetails } from './callback.js';
 import { DEFAULT_HANDOFF_REPLY } from './defaults.js';
-import { decideReply } from './engine.js';
+import { callRequestDecision, decideReply } from './engine.js';
+import { hasCallbackMarker } from './prompt.js';
 
 export interface TestChatInput {
   settings: {
@@ -67,17 +68,21 @@ export async function runTestChat(
     client.adminPhone ? `, and alerts +${client.adminPhone}` : ''
   }`;
 
+  const callRequest = (d: { type: 'callback_ask' | 'handoff'; text: string }, by = ''): TestChatResult =>
+    d.type === 'callback_ask'
+      ? {
+          reply: d.text,
+          kind: 'callback_ask',
+          note: `${by}The bot now waits for one message with the details. If none comes in 30 minutes, the request is saved without them.`,
+        }
+      : { reply: d.text, kind: 'handoff', note: `${by}${after}.` };
+
   switch (decision.type) {
     case 'reply':
       return { reply: decision.text, kind: decision.kind === 'non_text' ? 'ai_fallback' : decision.kind };
     case 'handoff':
-      return { reply: decision.text, kind: 'handoff', note: `${after}.` };
     case 'callback_ask':
-      return {
-        reply: decision.text,
-        kind: 'callback_ask',
-        note: 'The bot now waits for one message with the details. If none comes in 30 minutes, the request is saved without them.',
-      };
+      return callRequest(decision);
     case 'callback_details': {
       const started = Date.now();
       const details = await extractCallbackDetails(deps.ai, deps.secrets, client, [input.text], deps.log);
@@ -114,6 +119,9 @@ export async function runTestChat(
         turns,
         deps.log,
       );
+      if (res.kind === 'ai' && hasCallbackMarker(res.text)) {
+        return { ...callRequest(callRequestDecision(settings), 'The AI recognised a call request. '), ms: res.ms };
+      }
       return { reply: res.text, kind: res.kind, ms: res.ms, ...(res.error ? { error: res.error } : {}) };
     }
   }

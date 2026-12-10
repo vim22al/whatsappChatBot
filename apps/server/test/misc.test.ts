@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { toGeminiContents, toWhatsAppFormat } from '../src/bot/ai.js';
-import { buildSystemPrompt } from '../src/bot/prompt.js';
+import { buildSystemPrompt, hasCallbackMarker } from '../src/bot/prompt.js';
 import { SecretBox, safeEqual } from '../src/lib/crypto.js';
 import { maskUrl } from '../src/logger.js';
 
@@ -74,6 +74,14 @@ describe('system prompt', () => {
 
   it('no healthcare rules for other clients', () => {
     expect(buildSystemPrompt({ ...client, isHealthcare: false }, null)).not.toContain('108 / 112');
+  });
+
+  it('the AI marks a call request with [[CALLBACK]]; the marker is found however it is spaced or cased', () => {
+    expect(buildSystemPrompt(client, null)).toContain('reply with exactly [[CALLBACK]] and nothing else');
+    expect(hasCallbackMarker('[[CALLBACK]]')).toBe(true);
+    expect(hasCallbackMarker('Sure! [[ callback ]]')).toBe(true);
+    expect(hasCallbackMarker('Type *call back* and the team will call you')).toBe(false);
+    expect(hasCallbackMarker('[CALLBACK]')).toBe(false);
   });
 
   it('customer name cannot inject new lines', () => {

@@ -480,6 +480,13 @@ describe('test chat (same logic, nothing sent, nothing stored)', () => {
     const res = await chat('Vimal, City Hospital, OPD time', { callbackAskReply: ask }, history);
     expect(res).toMatchObject({ kind: 'handoff', reply: 'Team will contact you.' });
     expect(res.note).toContain('Name: Vimal · Hospital / company: City Hospital · Problem: OPD time');
+    // A call request only the AI recognises gets the same question
+    ai.reply = '[[CALLBACK]]';
+    expect(await chat('Sb to clear h call ke liye', { callbackAskReply: ask })).toMatchObject({
+      kind: 'callback_ask',
+      reply: ask,
+      note: /^The AI recognised a call request\. .*30 minutes/,
+    });
     // Without the question the same message is just a question for the AI
     ai.reply = 'AI answer';
     expect(await chat('Vimal, City Hospital, OPD time', { callbackAskReply: '' }, history)).toMatchObject({ kind: 'ai' });

@@ -47,7 +47,7 @@ Code map (`apps/server/src`):
 | `routes/webhook.ts` | Webhook endpoint, secret check, immediate 200 |
 | `bot/extract.ts` | Event filter, chat filters, `@lid` handling, text extraction |
 | `bot/text.ts` | Normaliser + greeting / menu / handoff matchers (port of the n8n Code node) |
-| `bot/engine.ts` | Reply order (paused → greeting → menu → call-back details → handoff → AI), welcome menu rendering |
+| `bot/engine.ts` | Reply order (paused → greeting → menu → call-back details → handoff → AI), welcome menu rendering; an AI answer of `[[CALLBACK]]` counts as a handoff keyword |
 | `bot/callback.ts` | Call-back requests: reads name, hospital / company and problem from the customer's answer with the client's AI |
 | `bot/callback-sweeper.ts` | Once a minute, saves call-back requests whose details never came (after 30 minutes) |
 | `bot/prompt.ts` | System prompt = global safety rules + client prompt + knowledge base |
@@ -126,7 +126,7 @@ pnpm test
 pnpm typecheck
 ```
 
-Covered: menu matcher, text extraction, filters, `@lid` handling, reply order, dedup, fromMe takeover, handoff, AI fallback, one AI retry when the provider is busy, Evolution retries, webhook route, encryption, and the API against a real Postgres (PGlite, in memory): login, rate limit, sessions, roles, clients, Test connection / Set webhook, bot settings, test chat, dashboard files, inbox (filters, search, paging, client isolation), manual replies (queue, pause, failures, refusals), pause / resume, tags, notes, contacts, CSV export, stats and live updates, and CRM leads (Perfex API answers, settings validation, call request → lead, no duplicates, Save in CRM, errors kept on the chat), and call-back details (question, answer read into details, lead with company and problem, unanswered requests saved by the sweep, test chat).
+Covered: menu matcher, text extraction, filters, `@lid` handling, reply order, dedup, fromMe takeover, handoff, AI fallback, one AI retry when the provider is busy, Evolution retries, webhook route, encryption, and the API against a real Postgres (PGlite, in memory): login, rate limit, sessions, roles, clients, Test connection / Set webhook, bot settings, test chat, dashboard files, inbox (filters, search, paging, client isolation), manual replies (queue, pause, failures, refusals), pause / resume, tags, notes, contacts, CSV export, stats and live updates, and CRM leads (Perfex API answers, settings validation, call request → lead, no duplicates, Save in CRM, errors kept on the chat), and call-back details (question, answer read into details, lead with company and problem, call requests only the AI recognises, unanswered requests saved by the sweep, test chat).
 
 ## Dashboard
 
@@ -168,6 +168,8 @@ When a customer asks for a call (a handoff keyword such as *call me*, *call back
 2. In the dashboard: **Clients → the client → CRM leads**: switch on, CRM address (`https://ai.lyicrm.com`, the `/admin` part is not needed), API token (stored encrypted, never shown again), the three ids. **Save changes**, then **Test CRM**.
 
 **Call-back details** (optional, per client): set a **Call-back question** in **Bot settings → Handoff & replies**. A call request then gets that question first (for example: name, hospital / company, problem); the customer's next message is read by the client's own AI into name, company and problem, and the chat is handed over with the handoff reply. The lead gets those details (name, *Company* = hospital, problem and the answer as written in the description), and the admin alert lists them too. Every call-back request becomes its own lead, even when the number is already in the CRM, so its details are never lost. Greetings and menu numbers sent meanwhile get their normal answer. Without an answer in 30 minutes the request is saved anyway (number and chat, no message to the customer). With the question empty, a call request is handed off at once as below.
+
+A call request is either a **handoff keyword** or one the **AI recognises** in other words ("Sb to clear h call ke liye", "phone pe samjha do"): a global rule tells the AI to answer only `[[CALLBACK]]`, and the bot then treats the message like a keyword (the question, or the handoff). The marker never reaches the customer, and the test chat shows *The AI recognised a call request*. The same rule forbids the AI to collect names itself or to say it noted the details, because only the bot's own flow saves them.
 
 What happens on a call request without the call-back question: the customer gets the handoff reply first, then the app searches Perfex for the phone number (last 10 digits). If a lead with that number exists, the chat is linked to it; otherwise a lead is created with the WhatsApp name, `+<number>`, the tag *WhatsApp Bot* and a description with what the customer asked and the recent chat. Emoji are left out of the lead (Perfex tables that are not utf8mb4 refuse them). A slow or broken CRM never holds up the reply: the error is kept on the chat. In the inbox, the contact panel shows **Lead #id** (opens it in Perfex) or **Save in CRM** / **Try again**, which also works for customers who asked for a call in other words.
 

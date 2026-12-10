@@ -10,8 +10,9 @@ import type { AiReplier, ChatTurn } from './ai.js';
 import { generateAiReply } from './ai-reply.js';
 import { detailLines, extractCallbackDetails, type CallbackDetails } from './callback.js';
 import { DEFAULT_HANDOFF_REPLY } from './defaults.js';
-import { decideReply, isMenuMessage, type Decision } from './engine.js';
+import { callRequestDecision, decideReply, isMenuMessage, type Decision } from './engine.js';
 import { parseWebhook, type IncomingMessage, type ParseResult } from './extract.js';
+import { hasCallbackMarker } from './prompt.js';
 import type { BotStore, Source, Status } from './store.js';
 
 export type ClientWithMenu = Client & { menuItems: MenuItem[] };
@@ -275,25 +276,9 @@ export class BotProcessor {
         return { action: 'replied', decision: 'reply', source: decision.source, kind: decision.kind, status, text: decision.text };
       }
 
-      case 'handoff': {
-        current = await store.updateContact(contact.id, {
-          needsHuman: true,
-          botPausedUntil: new Date(now.getTime() + this.deps.config.handoffPauseMs),
-        });
-        this.deps.events?.emit({ type: 'contact', clientId: client.id, contactId: contact.id });
-        const status = await this.sendReply(client, current, decision.text, 'system', 'handoff', null, log);
-        await this.alertAdmin(client, current, msg.text, log);
-        // After the reply: a slow or broken CRM must never hold up the customer's answer
-        if (this.deps.crmLeads && crmReady(client)) await this.deps.crmLeads.push(client, current, { trigger: 'call_request' });
-        return { action: 'replied', decision: 'handoff', source: 'system', kind: 'handoff', status, text: decision.text };
-      }
-
-      case 'callback_ask': {
-        current = await store.updateContact(contact.id, { callbackAskedAt: now });
-        this.deps.events?.emit({ type: 'contact', clientId: client.id, contactId: contact.id });
-        const status = await this.sendReply(client, current, decision.text, 'system', 'callback_ask', null, log);
-        return { action: 'replied', decision: 'callback_ask', source: 'system', kind: 'callback_ask', status, text: decision.text };
-      }
+      case 'handoff':
+      case 'callback_ask':
+        return this.callRequest(client, current, decision, msg.text, log);
 
       case 'callback_details': {
         const status = await this.finishCallback(client, current, true, log);
@@ -303,10 +288,43 @@ export class BotProcessor {
 
       case 'ai': {
         const ai = await this.generateAiReply(client, current, log);
+        if (ai.kind === 'ai' && hasCallbackMarker(ai.text)) {
+          // The AI recognised a call request the keywords missed: same as a keyword, its text is not sent
+          log.info({ contactId: contact.id }, 'AI recognised a call request');
+          return this.callRequest(client, current, callRequestDecision(client), msg.text, log);
+        }
         const status = await this.sendReply(client, current, ai.text, ai.source, ai.kind, ai.error, log);
         return { action: 'replied', decision: 'ai', source: ai.source, kind: ai.kind, status, text: ai.text };
       }
     }
+  }
+
+  /** A call request: ask the call-back question, or hand off at once when the client set none. */
+  private async callRequest(
+    client: ClientWithMenu,
+    contact: Contact,
+    decision: Extract<Decision, { type: 'callback_ask' | 'handoff' }>,
+    customerText: string | null,
+    log: Logger,
+  ): Promise<Outcome> {
+    const { store } = this.deps;
+    const now = this.now();
+    if (decision.type === 'callback_ask') {
+      const current = await store.updateContact(contact.id, { callbackAskedAt: now });
+      this.deps.events?.emit({ type: 'contact', clientId: client.id, contactId: contact.id });
+      const status = await this.sendReply(client, current, decision.text, 'system', 'callback_ask', null, log);
+      return { action: 'replied', decision: 'callback_ask', source: 'system', kind: 'callback_ask', status, text: decision.text };
+    }
+    const current = await store.updateContact(contact.id, {
+      needsHuman: true,
+      botPausedUntil: new Date(now.getTime() + this.deps.config.handoffPauseMs),
+    });
+    this.deps.events?.emit({ type: 'contact', clientId: client.id, contactId: contact.id });
+    const status = await this.sendReply(client, current, decision.text, 'system', 'handoff', null, log);
+    await this.alertAdmin(client, current, customerText, log);
+    // After the reply: a slow or broken CRM must never hold up the customer's answer
+    if (this.deps.crmLeads && crmReady(client)) await this.deps.crmLeads.push(client, current, { trigger: 'call_request' });
+    return { action: 'replied', decision: 'handoff', source: 'system', kind: 'handoff', status, text: decision.text };
   }
 
   /**
