@@ -60,12 +60,18 @@ describe('customer messages', () => {
 
   it('question -> AI with system prompt, history and model', async () => {
     const p = makeProcessor();
-    const client = makeClient();
+    const client = makeClient({ aiBackupModel: 'gemini-3.5-flash-lite' });
     await p.processMessage(client, msgOf(upsert({ text: 'hi' })));
     await p.processMessage(client, msgOf(upsert({ text: 'Live OPD kya hai?' })));
     expect(ai.calls).toHaveLength(1);
     const call = ai.calls[0]!;
-    expect(call).toMatchObject({ provider: 'gemini', model: 'gemini-3.8-flash', apiKey: 'test-ai-key', baseUrl: null });
+    expect(call).toMatchObject({
+      provider: 'gemini',
+      model: 'gemini-3.8-flash',
+      backupModel: 'gemini-3.5-flash-lite',
+      apiKey: 'test-ai-key',
+      baseUrl: null,
+    });
     expect(call.systemPrompt).toContain('108 / 112');
     expect(call.systemPrompt).toContain('KNOWLEDGE');
     expect(call.history.map((t) => t.role)).toEqual(['user', 'model', 'user']);

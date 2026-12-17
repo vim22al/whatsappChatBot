@@ -41,6 +41,7 @@ export function makeClient(overrides: Partial<ClientWithMenu> = {}): ClientWithM
     adminPhone: null,
     aiProvider: 'gemini',
     aiModel: 'gemini-3.8-flash',
+    aiBackupModel: null,
     aiApiKeyEnc: secrets.encrypt('test-ai-key'),
     aiBaseUrl: null,
     isHealthcare: true,

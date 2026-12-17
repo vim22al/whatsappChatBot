@@ -1,3 +1,4 @@
+import type { Logger } from 'pino';
 import { AI_PROVIDER_INFO, normalizeTurns, toWhatsAppFormat, type AiReplier, type AiRequest, type ProviderCall } from '../ai.js';
 import { anthropicGenerate } from './anthropic.js';
 import { geminiGenerate } from './gemini.js';
@@ -21,22 +22,26 @@ export function isTransientAiError(err: unknown): boolean {
 }
 
 export interface RetryOptions {
-  /** Pause before the second try */
+  /** Pause before trying the same model again (no pause before a backup model) */
   retryDelayMs?: number;
   /** No second try when less than this would be left of the overall timeout after the pause */
   minAttemptMs?: number;
+  /** Notes each switch to the backup model */
+  log?: Pick<Logger, 'warn'>;
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
- * Sends the request to the client's chosen provider, with one overall timeout. A busy or rate-limited
- * provider (e.g. Gemini 503 "high demand") is tried once more after a short pause, inside the same
- * timeout, so the customer gets an answer instead of the fallback reply.
+ * Sends the request to the client's chosen provider, with one overall timeout. When the model is
+ * busy or rate-limited (e.g. Gemini 503 "high demand"), the second try goes to the client's backup
+ * model at once, or to the same model after a short pause when there is no backup. Both tries fit
+ * inside the same timeout, so the customer gets an answer instead of the fallback reply.
  */
 export class ProviderReplier implements AiReplier {
   private readonly retryDelayMs: number;
   private readonly minAttemptMs: number;
+  private readonly log: Pick<Logger, 'warn'> | undefined;
 
   constructor(
     private readonly timeoutMs: number,
@@ -44,6 +49,7 @@ export class ProviderReplier implements AiReplier {
   ) {
     this.retryDelayMs = retry.retryDelayMs ?? 1_500;
     this.minAttemptMs = retry.minAttemptMs ?? 5_000;
+    this.log = retry.log;
   }
 
   async generate(req: AiRequest): Promise<string> {
@@ -63,19 +69,35 @@ export class ProviderReplier implements AiReplier {
       }, this.timeoutMs);
     });
     const call: ProviderCall = { req, turns, signal: controller.signal, timeoutMs: this.timeoutMs };
+    const backupName = req.backupModel?.trim() ?? '';
+    const backup = backupName && backupName !== req.model ? backupName : null;
 
     const attempt = async (): Promise<string> => {
       try {
         return await this.dispatch(call);
       } catch (err) {
-        const left = deadline - Date.now() - this.retryDelayMs;
+        // Another model has its own capacity, so it needs no pause
+        const pause = backup ? 0 : this.retryDelayMs;
+        const left = deadline - Date.now() - pause;
         if (controller.signal.aborted || !isTransientAiError(err) || left < this.minAttemptMs) throw err;
-        await sleep(this.retryDelayMs);
+        if (pause) await sleep(pause);
         if (controller.signal.aborted) throw err;
+        const first = (err as Error).message;
+        if (backup) {
+          this.log?.warn(
+            { provider: req.provider, model: req.model, backupModel: backup, err: first.slice(0, 300) },
+            'AI model busy, trying the backup model',
+          );
+        }
         try {
-          return await this.dispatch({ ...call, timeoutMs: Math.max(1, deadline - Date.now()) });
+          return await this.dispatch({
+            ...call,
+            req: backup ? { ...req, model: backup } : req,
+            timeoutMs: Math.max(1, deadline - Date.now()),
+          });
         } catch (again) {
-          throw new Error(`${(again as Error).message} (tried twice)`);
+          const second = (again as Error).message;
+          throw new Error(backup ? `Main model ${req.model}: ${first} Backup model ${backup}: ${second}` : `${second} (tried twice)`);
         }
       }
     };

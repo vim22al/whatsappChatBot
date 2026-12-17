@@ -118,6 +118,7 @@ export async function runTestChat(
           isHealthcare: client.isHealthcare,
           aiProvider: client.aiProvider,
           aiModel: client.aiModel,
+          aiBackupModel: client.aiBackupModel,
           aiApiKeyEnc: client.aiApiKeyEnc,
           aiBaseUrl: client.aiBaseUrl,
           systemPrompt: settings.systemPrompt,

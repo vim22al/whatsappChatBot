@@ -34,6 +34,7 @@ export async function clientRoutes(app: FastifyInstance, ctx: AppContext): Promi
     adminPhone: c.adminPhone,
     aiProvider: c.aiProvider,
     aiModel: c.aiModel,
+    aiBackupModel: c.aiBackupModel,
     aiBaseUrl: c.aiBaseUrl,
     hasAiKey: c.aiApiKeyEnc !== null,
     isHealthcare: c.isHealthcare,
@@ -86,11 +87,18 @@ export async function clientRoutes(app: FastifyInstance, ctx: AppContext): Promi
 
   /**
    * AI settings to store. current = the saved client (null when creating). Rules: an empty model
-   * means the provider's default; "custom" needs a base URL; switching provider needs that
-   * provider's key (the saved key belongs to the old one).
+   * means the provider's default; the backup model is optional, must differ from the main one and
+   * is dropped with a provider switch unless a new one is given; "custom" needs a base URL;
+   * switching provider needs that provider's key (the saved key belongs to the old one).
    */
   function aiData(
-    body: { aiProvider?: AiProvider; aiModel?: string; aiApiKey?: string; aiBaseUrl?: string | null },
+    body: {
+      aiProvider?: AiProvider;
+      aiModel?: string;
+      aiBackupModel?: string | null;
+      aiApiKey?: string;
+      aiBaseUrl?: string | null;
+    },
     current: Client | null,
   ) {
     const provider = body.aiProvider ?? current?.aiProvider ?? 'gemini';
@@ -98,6 +106,11 @@ export async function clientRoutes(app: FastifyInstance, ctx: AppContext): Promi
     const providerChanged = current !== null && provider !== current.aiProvider;
     const model = (body.aiModel ?? (providerChanged ? '' : (current?.aiModel ?? ''))) || info.defaultModel;
     if (!model) throw fieldError('aiModel', 'Enter the model name, exactly as the provider names it');
+    const backupModel =
+      (body.aiBackupModel !== undefined ? body.aiBackupModel : providerChanged ? null : (current?.aiBackupModel ?? null)) || null;
+    if (backupModel === model) {
+      throw fieldError('aiBackupModel', 'Choose a different model than the main one, or leave it empty');
+    }
     const baseUrl = provider === 'custom' ? (body.aiBaseUrl !== undefined ? body.aiBaseUrl : (current?.aiBaseUrl ?? null)) : null;
     if (provider === 'custom' && !baseUrl) {
       throw fieldError('aiBaseUrl', 'Enter the base URL of the OpenAI-compatible API, e.g. https://openrouter.ai/api/v1');
@@ -108,6 +121,7 @@ export async function clientRoutes(app: FastifyInstance, ctx: AppContext): Promi
     return {
       aiProvider: provider,
       aiModel: model,
+      aiBackupModel: backupModel,
       aiBaseUrl: baseUrl,
       ...(body.aiApiKey ? { aiApiKeyEnc: ctx.secrets.encrypt(body.aiApiKey) } : {}),
     };
@@ -204,6 +218,7 @@ export async function clientRoutes(app: FastifyInstance, ctx: AppContext): Promi
       apiKey,
       aiProvider,
       aiModel,
+      aiBackupModel,
       aiApiKey,
       aiBaseUrl,
       crmEnabled,
@@ -214,7 +229,7 @@ export async function clientRoutes(app: FastifyInstance, ctx: AppContext): Promi
       crmAssignedStaffId,
       ...fields
     } = body;
-    const ai = { aiProvider, aiModel, aiApiKey, aiBaseUrl };
+    const ai = { aiProvider, aiModel, aiBackupModel, aiApiKey, aiBaseUrl };
     const touchesAi = Object.values(ai).some((v) => v !== undefined);
     const crm = { crmEnabled, crmUrl, crmApiToken, crmLeadSourceId, crmLeadStatusId, crmAssignedStaffId };
     const touchesCrm = Object.values(crm).some((v) => v !== undefined);
@@ -231,7 +246,7 @@ export async function clientRoutes(app: FastifyInstance, ctx: AppContext): Promi
       clientId: id,
       fields: [
         ...Object.keys(fields),
-        ...(touchesAi ? ['aiProvider', 'aiModel', 'aiBaseUrl'] : []),
+        ...(touchesAi ? ['aiProvider', 'aiModel', 'aiBackupModel', 'aiBaseUrl'] : []),
         ...(touchesCrm ? ['crmEnabled', 'crmUrl', 'crmLeadSourceId', 'crmLeadStatusId', 'crmAssignedStaffId'] : []),
       ],
       apiKeyChanged: Boolean(apiKey),
@@ -258,30 +273,42 @@ export async function clientRoutes(app: FastifyInstance, ctx: AppContext): Promi
     }
   });
 
-  /** One tiny request to the client's AI provider with the stored settings. */
+  /**
+   * One tiny request to the client's AI provider with the stored settings: the main model, and
+   * the backup model on its own when one is set (each without falling back to the other).
+   */
   app.post('/api/clients/:id/test-ai', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req) => {
     const user = requireRole(req, 'superadmin');
     const { id } = parseBody(IdParams, req.params);
     const client = await loadClient(id);
     if (!client.aiApiKeyEnc) throw new HttpError(400, 'Add the AI API key first');
-    const meta = { clientId: id, provider: client.aiProvider, model: client.aiModel };
-    const started = Date.now();
-    try {
-      const reply = await ctx.ai.generate(
-        aiRequestFor(client, ctx.secrets, {
-          systemPrompt: 'This is a connection test. Reply with the single word OK.',
-          history: [{ role: 'user', text: 'Connection test' }],
-        }),
-      );
-      const ms = Date.now() - started;
-      await audit(ctx.db, ctx.log, user.id, 'client.test_ai', { ...meta, ok: true, ms });
-      return { ok: true, ms, reply: reply.slice(0, 200) };
-    } catch (err) {
-      const ms = Date.now() - started;
-      const error = ((err as Error).message ?? String(err)).slice(0, 500);
-      await audit(ctx.db, ctx.log, user.id, 'client.test_ai', { ...meta, ok: false, error: error.slice(0, 200) });
-      return { ok: false, ms, error };
-    }
+    const request = aiRequestFor(client, ctx.secrets, {
+      systemPrompt: 'This is a connection test. Reply with the single word OK.',
+      history: [{ role: 'user', text: 'Connection test' }],
+    });
+    const testModel = async (model: string) => {
+      const started = Date.now();
+      try {
+        const reply = await ctx.ai.generate({ ...request, model, backupModel: null });
+        return { ok: true as const, model, ms: Date.now() - started, reply: reply.slice(0, 200) };
+      } catch (err) {
+        const error = ((err as Error).message ?? String(err)).slice(0, 500);
+        return { ok: false as const, model, ms: Date.now() - started, error };
+      }
+    };
+    const [main, backup] = await Promise.all([
+      testModel(client.aiModel),
+      client.aiBackupModel ? testModel(client.aiBackupModel) : null,
+    ]);
+    const outcome = (r: typeof main) => ({ ok: r.ok, ms: r.ms, ...(r.ok ? {} : { error: r.error.slice(0, 200) }) });
+    await audit(ctx.db, ctx.log, user.id, 'client.test_ai', {
+      clientId: id,
+      provider: client.aiProvider,
+      model: client.aiModel,
+      ...outcome(main),
+      ...(backup ? { backupModel: backup.model, backup: outcome(backup) } : {}),
+    });
+    return { ...main, ...(backup ? { backup } : {}) };
   });
 
   /** A harmless lead search in the client's Perfex CRM with the stored URL and token. */

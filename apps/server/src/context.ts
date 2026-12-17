@@ -37,7 +37,7 @@ export function createContext(config: AppConfig, db: Db, log: Logger): AppContex
     ? new DryRunEvolutionClient(log.child({ mod: 'evolution' }), realEvolution)
     : realEvolution;
   // Each client brings its own provider, model and key (set in the dashboard)
-  const ai = new ProviderReplier(config.AI_TIMEOUT_MS);
+  const ai = new ProviderReplier(config.AI_TIMEOUT_MS, { log: log.child({ mod: 'ai' }) });
   const events = new EventBus();
   const store = new PrismaBotStore(db);
   const crm = new PerfexClient();

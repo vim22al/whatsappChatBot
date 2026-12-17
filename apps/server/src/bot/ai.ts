@@ -21,6 +21,8 @@ export const AI_PROVIDER_INFO: Record<AiProvider, { label: string; defaultModel:
 export interface AiRequest {
   provider: AiProvider;
   model: string;
+  /** Same provider and key: tried once instead of the main model when that one is busy. */
+  backupModel?: string | null;
   /** Decrypted provider key. Never logged. */
   apiKey: string;
   /** Only used by the "custom" provider. */

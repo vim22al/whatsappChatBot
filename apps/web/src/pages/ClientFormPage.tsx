@@ -36,7 +36,15 @@ import { api, ApiError, errorMessage } from '@/lib/api';
 import { AI_PROVIDER_ORDER, AI_PROVIDERS, type AiProvider } from '@/lib/ai-providers';
 import { ME_KEY, useSession } from '@/lib/auth';
 import { copyText, usePageTitle, useUnsavedChangesWarning } from '@/lib/hooks';
-import type { AiTestResult, ClientDto, ClientInput, ConnectionResult, CrmTestResult, SetWebhookResult } from '@/lib/types';
+import type {
+  AiModelTestResult,
+  AiTestResult,
+  ClientDto,
+  ClientInput,
+  ConnectionResult,
+  CrmTestResult,
+  SetWebhookResult,
+} from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { CLIENTS_KEY } from './ClientsPage';
 
@@ -51,6 +59,7 @@ const EMPTY: ClientInput = {
   adminPhone: '',
   aiProvider: 'gemini',
   aiModel: AI_PROVIDERS.gemini.defaultModel,
+  aiBackupModel: '',
   aiApiKey: '',
   aiBaseUrl: '',
   isHealthcare: false,
@@ -76,6 +85,7 @@ function fromDto(c: ClientDto): ClientInput {
     adminPhone: c.adminPhone ?? '',
     aiProvider: c.aiProvider,
     aiModel: c.aiModel,
+    aiBackupModel: c.aiBackupModel ?? '',
     aiApiKey: '',
     aiBaseUrl: c.aiBaseUrl ?? '',
     isHealthcare: c.isHealthcare,
@@ -159,8 +169,9 @@ function ClientForm({ saved, onSaved }: { saved: ClientDto | null; onSaved: (c: 
   const initial = useMemo(() => (saved ? fromDto(saved) : EMPTY), [saved]);
   const [form, setForm] = useState<ClientInput>(initial);
   const [slugTouched, setSlugTouched] = useState(false);
-  // Switching provider swaps the model too, unless the admin typed one
+  // Switching provider swaps the model (and clears the backup model) too, unless the admin typed one
   const [modelTouched, setModelTouched] = useState(false);
+  const [backupTouched, setBackupTouched] = useState(false);
   const [error, setError] = useState<ApiError | Error | null>(null);
 
   const dirty = JSON.stringify(form) !== JSON.stringify(initial);
@@ -173,6 +184,10 @@ function ClientForm({ saved, onSaved }: { saved: ClientDto | null; onSaved: (c: 
       if (key === 'aiProvider' && !modelTouched) {
         const p = value as AiProvider;
         next.aiModel = saved && saved.aiProvider === p ? saved.aiModel : AI_PROVIDERS[p].defaultModel;
+      }
+      if (key === 'aiProvider' && !backupTouched) {
+        // A backup model belongs to one provider
+        next.aiBackupModel = saved && saved.aiProvider === value ? (saved.aiBackupModel ?? '') : '';
       }
       return next;
     });
@@ -378,6 +393,33 @@ function ClientForm({ saved, onSaved }: { saved: ClientDto | null; onSaved: (c: 
                   {provider.models.map((m) => (
                     <option key={m} value={m} />
                   ))}
+                </datalist>
+              </Field>
+              <Field
+                id="aiBackupModel"
+                label="Backup model"
+                error={fieldError('aiBackupModel')}
+                description="Optional. Answers with the same key when the main model is busy. Leave empty to retry the main model."
+                className="sm:col-span-2"
+              >
+                <Input
+                  id="aiBackupModel"
+                  className="font-mono sm:max-w-[calc(50%-0.5rem)]"
+                  list="aiBackupModel-options"
+                  autoComplete="off"
+                  placeholder="None"
+                  value={form.aiBackupModel}
+                  onChange={(e) => {
+                    setBackupTouched(true);
+                    set('aiBackupModel', e.target.value);
+                  }}
+                />
+                <datalist id="aiBackupModel-options">
+                  {provider.models
+                    .filter((m) => m !== form.aiModel.trim())
+                    .map((m) => (
+                      <option key={m} value={m} />
+                    ))}
                 </datalist>
               </Field>
               {form.aiProvider === 'custom' && (
@@ -596,24 +638,32 @@ function AiTest({ client, dirty }: { client: ClientDto; dirty: boolean }) {
         </Button>
         {blocked && <span className="text-xs text-muted-foreground">{blocked}</span>}
       </div>
-      {result &&
-        (result.ok ? (
-          <div className="flex gap-2 rounded-md border border-success/40 bg-success/10 p-3 text-sm">
-            <CheckCircle2Icon className="mt-0.5 size-4 shrink-0 text-success" />
-            <div className="min-w-0 break-words">
-              <div className="font-medium">AI answered in {(result.ms / 1000).toFixed(1)} s</div>
-              <div className="text-muted-foreground">“{result.reply}”</div>
-            </div>
-          </div>
-        ) : (
-          <div className="flex gap-2 rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm">
-            <XCircleIcon className="mt-0.5 size-4 shrink-0 text-destructive" />
-            <div className="min-w-0 break-words">
-              <div className="font-medium text-destructive">AI test failed</div>
-              <div className="text-muted-foreground">{result.error}</div>
-            </div>
-          </div>
-        ))}
+      {result && (
+        <AiTestOutcome label={result.backup ? `Main model ${result.model ?? ''}`.trim() : 'AI'} result={result} />
+      )}
+      {result?.backup && <AiTestOutcome label={`Backup model ${result.backup.model ?? ''}`.trim()} result={result.backup} />}
+    </div>
+  );
+}
+
+function AiTestOutcome({ label, result }: { label: string; result: AiModelTestResult }) {
+  return result.ok ? (
+    <div className="flex gap-2 rounded-md border border-success/40 bg-success/10 p-3 text-sm">
+      <CheckCircle2Icon className="mt-0.5 size-4 shrink-0 text-success" />
+      <div className="min-w-0 break-words">
+        <div className="font-medium">
+          {label} answered in {(result.ms / 1000).toFixed(1)} s
+        </div>
+        <div className="text-muted-foreground">“{result.reply}”</div>
+      </div>
+    </div>
+  ) : (
+    <div className="flex gap-2 rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm">
+      <XCircleIcon className="mt-0.5 size-4 shrink-0 text-destructive" />
+      <div className="min-w-0 break-words">
+        <div className="font-medium text-destructive">{label} test failed</div>
+        <div className="text-muted-foreground">{result.error}</div>
+      </div>
     </div>
   );
 }

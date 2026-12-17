@@ -8,6 +8,7 @@ import { buildSystemPrompt, type PromptClient } from './prompt.js';
 export interface AiSettings {
   aiProvider: AiProvider;
   aiModel: string;
+  aiBackupModel: string | null;
   aiApiKeyEnc: string | null;
   aiBaseUrl: string | null;
 }
@@ -36,6 +37,7 @@ export function aiRequestFor(
   return {
     provider: client.aiProvider,
     model: client.aiModel,
+    backupModel: client.aiBackupModel,
     apiKey: secrets.decrypt(client.aiApiKeyEnc),
     baseUrl: client.aiBaseUrl,
     ...prompt,
@@ -56,7 +58,11 @@ export async function generateAiReply(
   log: Logger,
 ): Promise<AiReplyResult> {
   const started = Date.now();
-  const meta = { provider: client.aiProvider, model: client.aiModel };
+  const meta = {
+    provider: client.aiProvider,
+    model: client.aiModel,
+    ...(client.aiBackupModel ? { backupModel: client.aiBackupModel } : {}),
+  };
   try {
     const req = aiRequestFor(client, secrets, { systemPrompt: buildSystemPrompt(client, customerName), history });
     const text = await ai.generate(req);

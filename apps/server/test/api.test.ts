@@ -274,7 +274,13 @@ describe('clients (superadmin)', () => {
     const base = { name: 'AI Co', evolutionUrl: 'https://evo.example.test', instanceName: 'ai' };
     const created = await req('POST', '/api/clients', { ...base, slug: 'ai-co', aiProvider: 'openai', aiApiKey: 'sk-openai-123' });
     expect(created.statusCode).toBe(201);
-    expect(created.json().client).toMatchObject({ aiProvider: 'openai', aiModel: 'gpt-6-luna', aiBaseUrl: null, hasAiKey: true });
+    expect(created.json().client).toMatchObject({
+      aiProvider: 'openai',
+      aiModel: 'gpt-6-luna',
+      aiBackupModel: null,
+      aiBaseUrl: null,
+      hasAiKey: true,
+    });
     expect(created.body).not.toContain('sk-openai-123');
     const id = created.json().client.id;
     const row = await t.db.client.findUniqueOrThrow({ where: { id } });
@@ -305,9 +311,28 @@ describe('clients (superadmin)', () => {
     // back to Gemini with an empty model -> the Gemini default; base URL dropped; other fields untouched
     const gemini = await req('PATCH', `/api/clients/${id}`, { aiProvider: 'gemini', aiModel: '', aiApiKey: 'gm-key' });
     expect(gemini.json().client).toMatchObject({ aiProvider: 'gemini', aiModel: 'gemini-3.5-flash-lite', aiBaseUrl: null, name: 'AI Co' });
+
+    // a backup model must differ from the main one
+    const sameAsMain = await req('PATCH', `/api/clients/${id}`, { aiBackupModel: 'gemini-3.5-flash-lite' });
+    expect(sameAsMain.statusCode).toBe(400);
+    expect(sameAsMain.json().details).toEqual([{ path: 'aiBackupModel', message: expect.stringMatching(/different model/) }]);
+    const backup = await req('PATCH', `/api/clients/${id}`, { aiBackupModel: 'gemini-3.8-flash' });
+    expect(backup.json().client).toMatchObject({ aiModel: 'gemini-3.5-flash-lite', aiBackupModel: 'gemini-3.8-flash' });
     // a PATCH without AI fields leaves them alone
     await req('PATCH', `/api/clients/${id}`, { name: 'AI Co 2' });
-    expect(await t.db.client.findUniqueOrThrow({ where: { id } })).toMatchObject({ aiProvider: 'gemini', aiModel: 'gemini-3.5-flash-lite' });
+    expect(await t.db.client.findUniqueOrThrow({ where: { id } })).toMatchObject({
+      aiProvider: 'gemini',
+      aiModel: 'gemini-3.5-flash-lite',
+      aiBackupModel: 'gemini-3.8-flash',
+    });
+    // changing only the main model keeps the backup; empty removes it
+    const mainOnly = await req('PATCH', `/api/clients/${id}`, { aiModel: 'gemini-3.5-flash' });
+    expect(mainOnly.json().client).toMatchObject({ aiModel: 'gemini-3.5-flash', aiBackupModel: 'gemini-3.8-flash' });
+    expect((await req('PATCH', `/api/clients/${id}`, { aiBackupModel: '' })).json().client.aiBackupModel).toBeNull();
+    // the backup model belongs to the provider: switching provider drops it
+    await req('PATCH', `/api/clients/${id}`, { aiBackupModel: 'gemini-3.8-flash' });
+    const switched = await req('PATCH', `/api/clients/${id}`, { aiProvider: 'openai', aiModel: '', aiApiKey: 'sk-openai-789' });
+    expect(switched.json().client).toMatchObject({ aiProvider: 'openai', aiModel: 'gpt-6-luna', aiBackupModel: null });
   });
 
   it('test AI sends one small request with the stored provider, model and key', async () => {
@@ -323,6 +348,28 @@ describe('clients (superadmin)', () => {
     expect((await (await as('hd-admin@avp.test'))('POST', `/api/clients/${hdId}/test-ai`)).statusCode).toBe(403);
     const audits = await t.db.auditLog.findMany({ where: { action: 'client.test_ai' } });
     expect(JSON.stringify(audits)).not.toContain('ai-key-hd');
+  });
+
+  it('test AI with a backup model tests each model on its own', async () => {
+    const req = await as('boss@avp.test');
+    await t.db.client.update({ where: { id: hdId }, data: { aiBackupModel: 'claude-sonnet-5-5' } });
+    try {
+      ai.reply = 'OK';
+      const res = await req('POST', `/api/clients/${hdId}/test-ai`);
+      expect(res.json()).toMatchObject({
+        ok: true,
+        model: 'claude-haiku-5-5',
+        reply: 'OK',
+        backup: { ok: true, model: 'claude-sonnet-5-5', reply: 'OK' },
+      });
+      // Neither test falls back to the other model
+      const tested = ai.calls.slice(-2).map((c) => `${c.model}/${c.backupModel}`);
+      expect(tested.sort()).toEqual(['claude-haiku-5-5/null', 'claude-sonnet-5-5/null']);
+      const audit = await t.db.auditLog.findFirstOrThrow({ where: { action: 'client.test_ai' }, orderBy: { createdAt: 'desc' } });
+      expect(audit.details).toMatchObject({ model: 'claude-haiku-5-5', ok: true, backupModel: 'claude-sonnet-5-5', backup: { ok: true } });
+    } finally {
+      await t.db.client.update({ where: { id: hdId }, data: { aiBackupModel: null } });
+    }
   });
 
   it('CRM settings: switching on needs the address, token and ids; the token is write-only', async () => {

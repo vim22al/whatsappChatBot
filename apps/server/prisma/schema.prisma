@@ -61,6 +61,9 @@ model Client {
   adminPhone         String?
   aiProvider         AiProvider @default(gemini)
   aiModel            String   @default("gemini-3.5-flash-lite")
+  /// Optional second model of the same provider, tried with the same key when the main model is busy
+  /// (e.g. Gemini 503 "high demand"). Null = retry the main model instead.
+  aiBackupModel      String?
   /// AES-256-GCM encrypted AI provider API key. Null = AI questions get the fallback reply.
   aiApiKeyEnc        String?
   /// Only for aiProvider "custom": base URL of the OpenAI-compatible API, e.g. https://openrouter.ai/api/v1

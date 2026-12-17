@@ -22,6 +22,7 @@ export interface ClientDto {
   adminPhone: string | null;
   aiProvider: AiProvider;
   aiModel: string;
+  aiBackupModel: string | null;
   aiBaseUrl: string | null;
   hasAiKey: boolean;
   isHealthcare: boolean;
@@ -49,6 +50,8 @@ export interface ClientInput {
   adminPhone: string;
   aiProvider: AiProvider;
   aiModel: string;
+  /** Empty = no backup model */
+  aiBackupModel: string;
   /** Write-only: empty = keep the saved key */
   aiApiKey?: string;
   aiBaseUrl: string;
@@ -107,7 +110,11 @@ export interface TestChatResult {
 }
 
 export type ConnectionResult = { ok: true; state: string } | { ok: false; status: number | null; error: string };
-export type AiTestResult = { ok: true; ms: number; reply: string } | { ok: false; ms: number; error: string };
+export type AiModelTestResult =
+  | { ok: true; model?: string; ms: number; reply: string }
+  | { ok: false; model?: string; ms: number; error: string };
+/** The main model's result, plus the backup model's when one is saved */
+export type AiTestResult = AiModelTestResult & { backup?: AiModelTestResult };
 export type SetWebhookResult = { ok: true } | { ok: false; status: number | null; error: string };
 export type CrmTestResult = { ok: true; ms: number } | { ok: false; status: number | null; error: string };
 

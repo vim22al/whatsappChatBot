@@ -78,6 +78,8 @@ const clientFields = {
   aiProvider: AiProviderSchema.default('gemini'),
   /** Empty or omitted = the provider's default model. */
   aiModel: z.union([z.literal(''), AiModelSchema]).optional(),
+  /** Same provider and key, tried when the main model is busy. Empty or null = none. */
+  aiBackupModel: z.union([z.literal(''), AiModelSchema]).nullable().optional(),
   /** Write-only. Omitted or empty = keep the stored key. */
   aiApiKey: z.string().trim().max(500).optional(),
   aiBaseUrl: AiBaseUrlSchema.nullable().optional(),
@@ -104,6 +106,7 @@ export const ClientUpdateSchema = z
     adminPhone: clientFields.adminPhone,
     aiProvider: AiProviderSchema,
     aiModel: clientFields.aiModel.unwrap(),
+    aiBackupModel: clientFields.aiBackupModel.unwrap(),
     aiApiKey: clientFields.aiApiKey,
     aiBaseUrl: AiBaseUrlSchema.nullable(),
     isHealthcare: z.boolean(),

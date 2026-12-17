@@ -240,6 +240,46 @@ describe('one retry when the provider is busy', () => {
     expect(empty).toHaveLength(1);
   });
 
+  it('busy main model -> the backup model answers at once, with the same key', async () => {
+    const calls = fakeFetch((c) => (c.url.includes('gemini-3.5-flash-lite') ? geminiBusy : geminiAnswer));
+    const warn = vi.fn();
+    const slowRetry = new ProviderReplier(5_000, { retryDelayMs: 2_000, minAttemptMs: 100, log: { warn } });
+    const started = Date.now();
+    expect(
+      await slowRetry.generate({ ...base, provider: 'gemini', model: 'gemini-3.5-flash-lite', backupModel: 'gemini-3.8-flash' }),
+    ).toBe('Steps: open Doctors');
+    // No pause before another model
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(calls.map((c) => /models\/([^:]+):/.exec(c.url)?.[1])).toEqual(['gemini-3.5-flash-lite', 'gemini-3.8-flash']);
+    expect(calls[1]!.headers['x-goog-api-key']).toBe('secret-key-1');
+    expect(calls[1]!.body).toMatchObject({ generationConfig: { thinkingConfig: { thinkingLevel: 'LOW' } } });
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ model: 'gemini-3.5-flash-lite', backupModel: 'gemini-3.8-flash', err: expect.stringMatching(/high demand/) }),
+      'AI model busy, trying the backup model',
+    );
+  });
+
+  it('main and backup model both busy -> both errors in the message', async () => {
+    const calls = fakeFetch(() => geminiBusy);
+    await expect(
+      quick.generate({ ...base, provider: 'gemini', model: 'gemini-3.5-flash-lite', backupModel: 'gemini-3.8-flash' }),
+    ).rejects.toThrow(/^Main model gemini-3\.5-flash-lite: .*high demand.* Backup model gemini-3\.8-flash: .*high demand/);
+    expect(calls).toHaveLength(2);
+  });
+
+  it('a bad key is not tried on the backup model; a backup equal to the main model counts as none', async () => {
+    const bad = fakeFetch(() => ({ status: 400, json: { error: { code: 400, message: 'API key not valid', status: 'INVALID_ARGUMENT' } } }));
+    await expect(
+      quick.generate({ ...base, provider: 'gemini', model: 'gemini-3.5-flash-lite', backupModel: 'gemini-3.8-flash' }),
+    ).rejects.toThrow(/API key not valid/);
+    expect(bad).toHaveLength(1);
+    const same = fakeFetch(() => geminiBusy);
+    await expect(
+      quick.generate({ ...base, provider: 'gemini', model: 'gemini-3.5-flash-lite', backupModel: ' gemini-3.5-flash-lite ' }),
+    ).rejects.toThrow(/tried twice/);
+    expect(same).toHaveLength(2);
+  });
+
   it('no second try when the overall timeout would not leave enough time', async () => {
     const calls = fakeFetch(() => geminiBusy);
     const tight = new ProviderReplier(2_000, { retryDelayMs: 10, minAttemptMs: 5_000 });
