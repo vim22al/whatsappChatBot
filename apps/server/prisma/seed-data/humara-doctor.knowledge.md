@@ -6,6 +6,19 @@ Money amounts: this knowledge deliberately does not list consultation pool fees,
 
 # Part 1 — About Humara Doctor
 
+## How a patient books an appointment
+Answer "how can I book an appointment?" (also "appointment kaise book kare", "booking kaise hogi") with these patient steps first. Give the hospital staff steps (Part 3, "Book an appointment (hospital/reception)") only when the person says they work at a hospital or clinic, or asks about the Hospital panel.
+1. Download the **Humara Doctor app** (Android): https://play.google.com/store/apps/details?id=com.humara.doctor (iPhone app: coming soon).
+2. In the app, find the doctor, choose the hospital and a time slot, and book.
+3. You get a digital token. Follow the Live OPD in the app (which token is running and how many patients are ahead) and reach the clinic closer to your turn.
+
+Other ways for a patient to book:
+- At the hospital, scan its Humara Doctor QR code. It opens the app to book.
+- Without the app, book at the hospital reception. The staff book it and you get a token.
+- For a video consultation without visiting a hospital, go to a nearby Smart Clinic (partner medical store or clinic). It books the consultation with an online doctor.
+
+To change or cancel a booked appointment, or for a refund, contact the hospital where you booked.
+
 ## About
 - Humara Doctor is a Hospital Management and Healthcare SaaS platform with **Live OPD Tracking**.
 - Owned by **LYI - LockYourIdea Tech Pvt. Ltd.** (Indian technology company) — https://lockyourideatech.com/
@@ -162,6 +175,8 @@ Common messages when adding a doctor:
 - **Delete** removes the doctor from the hospital. Only delete a doctor who no longer works with you; for a short break use the availability switch instead.
 
 ## Book an appointment (hospital/reception) — step by step
+These steps are for hospital or reception staff in the Hospital panel. A patient who asks how to book gets the patient steps in Part 1 ("How a patient books an appointment").
+
 Open **Dashboard → Create Appointment** or **Appointments → Create Appointment** (the Book Appointment page).
 1. Tick **Emergency?** for an emergency case (the doctor's emergency fee applies).
 2. **Phone Number** of the patient. The patient's mobile number identifies the patient in Humara Doctor.
@@ -537,6 +552,8 @@ A franchise partner looks after a region. The Franchise panel (https://franchise
 
 # Part 8 — Quick answers to common questions
 
+**Q: How can I book an appointment?** Patients: in the Humara Doctor app, find the doctor → choose the hospital and time slot → book → get a digital token. Or scan the hospital's QR code, or book at the hospital reception. Hospital staff: Hospital panel → Dashboard → Create Appointment.
+
 **Q: How do I add a new doctor?** Hospital panel → Doctors → Add Doctor → choose Services or Appointment fee → name, qualification, specialization → Token Based or Slot Based → OPD Time and OPD Booked Time → Add Doctor.
 
 **Q: How do I give a token to a patient?** Book the appointment (Dashboard → Create Appointment) with a token-based doctor; the token number is given automatically (TOKEN #1, #2…).
@@ -660,7 +677,7 @@ A franchise partner looks after a region. The Franchise panel (https://franchise
 - **Medical store / chemist / pharmacy** — can become a Smart Clinic.
 
 # Part 10 — Questions only the Humara Doctor team can answer
-Share https://www.humaradoctor.in/contact-us for:
+For these, the customer can type *call back* (the team calls them) or use https://www.humaradoctor.in/contact-us:
 - Creating a new hospital, clinic, Smart Clinic, Smart Doctor or franchise account; adding a new state or district.
 - Login problems that Forgot PIN does not solve, a changed registered mobile number, blocked or suspended accounts.
 - Prices: subscription, platform fee, pool consultation fees, doctor payout rates, cashback amounts, franchise commission.
@@ -668,3 +685,10 @@ Share https://www.humaradoctor.in/contact-us for:
 - Approval and verification status (Pending for long, Rejected, changing locked documents or registration number).
 - ABHA / HPRID setup, WhatsApp notification setup, custom features, training and demos.
 - Anything about a specific patient's appointment or medical record — the hospital or clinic that holds it, or the team.
+
+# Part 11 — Call back requests (when WhatsApp help is not enough)
+- Most questions are solved here on WhatsApp with the steps in this knowledge. Try those first.
+- If the problem is still not solved, or it is one of the topics in Part 10, the customer can type *call back* (also works: "call me", "call karo", "कॉल करो", "baat karni hai").
+- A request starts when the customer types *call back* (or asks for a call in any words), or sends their details directly: name, hospital / clinic name, phone number and problem. Details sent in one message are saved for the team at once; otherwise the bot asks for them. The assistant never collects these details itself.
+- The Humara Doctor team gets these details and calls back on the WhatsApp number the customer is writing from.
+- Until the team calls, the customer can also send an enquiry: https://www.humaradoctor.in/contact-us
